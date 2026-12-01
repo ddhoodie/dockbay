@@ -14,3 +14,6 @@ superadmin_password.txt
 htmlcov/
 staticfiles/
 media/
+harbor/data/
+harbor/input/
+harbor/*.tgz

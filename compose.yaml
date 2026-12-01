@@ -1,3 +1,6 @@
+include:
+  - path: harbor/docker-compose.yml
+
 services:
   web:
     build: .
@@ -13,10 +16,19 @@ services:
       - POSTGRES_PORT=5432
       - REDIS_URL=redis://redis:6379/1
       - ALLOWED_HOSTS=localhost,127.0.0.1
+      - HARBOR_URL=http://proxy:8080
+      - HARBOR_PUBLIC_HOST=localhost:8080
+      - HARBOR_ADMIN_USERNAME=admin
+      - HARBOR_ADMIN_PASSWORD=Harbor12345
+    networks:
+      - default
+      - harbor
     depends_on:
       db:
         condition: service_healthy
       redis:
+        condition: service_started
+      proxy:
         condition: service_started
 
   db:
