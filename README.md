@@ -25,6 +25,14 @@ py manage.py test
 py manage.py runserver
 ```
 
+Ceo stack, uključujući Harbor, diže se iz ovog direktorijuma:
+
+```powershell
+docker compose up --build
+```
+
+Sajt ostaje na http://127.0.0.1/. Harbor je na http://127.0.0.1:8080/. Prijava u Harbor je `admin`, lozinka `Harbor12345`. Pre prvog `docker push` na taj registry, u Docker Engine JSON treba dodati `"insecure-registries": ["localhost:8080"]` i restartovati Docker Desktop.
+
 Običan nalog se pravi na http://127.0.0.1:8000/register/. Taj nalog nije administrator.
 
 Običan korisnik može da označi zvezdicom javni repozitorijum koji nije njegov i koji ne pripada organizaciji čiji je član. Stranica repozitorijuma prikazuje broj zvezdica, a označeni repozitorijumi se prikazuju na korisničkom profilu.

@@ -1,0 +1,3 @@
+HTTP_PROXY=
+HTTPS_PROXY=
+NO_PROXY=db,redis,log,portal,.internal,nginx,jobservice,127.0.0.1,localhost,trivy-adapter,postgresql,registryctl,core,exporter,registry,.local
