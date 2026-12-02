@@ -8,17 +8,6 @@ enum Role {
   superadmin
 }
 
-enum Visibility {
-  public
-  private
-}
-
-enum AccessLevel {
-  read
-  write
-  admin
-}
-
 class User {
   username : String
   email : String
@@ -36,83 +25,64 @@ class Organization {
   image : String
 }
 
-class Team {
-  name : String
-  description : String
+class Star {
+  repository : String  <<project/repository>>
 }
 
-class TeamRepositoryPermission {
-  access : AccessLevel
-}
+package "Harbor (not stored in the Dockbay database)" {
+  class HarborProject {
+    name : String
+    public : Boolean
+  }
 
-class Repository {
-  name : String
-  description : String
-  visibility : Visibility
-  official : Boolean
-}
+  class HarborRepository {
+    name : String
+    description : String
+    pullCount : Integer
+  }
 
-class Tag {
-  name : String
-  author : String
-  createdAt : DateTime
+  class HarborArtifact {
+    digest : String
+    size : Integer
+    os : String
+    architecture : String
+    pushTime : DateTime
+    tags : String[]
+  }
 }
 
 User "1" --> "0..*" Organization : owns
 User "0..*" -- "0..*" Organization : member
+User "1" --> "0..*" Star
+User "1" .. "1" HarborProject : personal project\n(same name as username)
+Organization "1" .. "1" HarborProject : same name
+
+HarborProject "1" *-- "0..*" HarborRepository
+HarborRepository "1" *-- "0..*" HarborArtifact
+
+Star ..> HarborRepository : refers to by name
 
 note bottom of Organization
-  The name is globally unique.
+  The name is globally unique and never equals a username.
   The owner is always also a member.
-  image is the stored image file.
-  Deleting the owner deletes the organization.
-  Deleting the organization removes its members,
-  teams, and repositories.
-end note
-
-Organization "1" *-- "0..*" Team
-Team "0..*" -- "0..*" User : includes
-
-User "0..1" --> "0..*" Repository : personal owner
-Organization "0..1" --> "0..*" Repository : organization owner
-
-Repository "1" *-- "0..*" Tag
-
-Team "0..*" -- "0..*" Repository
-(Team, Repository) .. TeamRepositoryPermission
-
-User "0..*" -- "0..*" Repository : stars
-
-note bottom of Repository
-  Exactly one owner: a User or an Organization.
-  The name is unique for that owner.
-  An official repository has no name prefix.
-  official = true means the Docker Official Image badge.
-  Deleting a repository deletes its tags.
+  Mapped to a Harbor project: the owner is its project admin,
+  other members are developers.
+  Deleting the organization deletes the Harbor project.
 end note
 
 note bottom of User
-  verifiedPublisher and sponsoredOss are badges
-  shown on that user's public repositories.
-  stars is a bonus association.
-  A user may star only a public repository
-  they do not own and that does not belong
-  to an organization they belong to.
+  Registration also creates the Harbor user (same password)
+  and a private personal Harbor project.
+  verifiedPublisher and sponsoredOss are badges shown on
+  repositories of the project named after the user.
+  A user may star only a public repository they do not own
+  and that does not belong to an organization they belong to.
 end note
 
-note bottom of Team
-  Names are unique within an organization.
-  Every team member is already
-  a member of the team's organization.
-  read: view the repository.
-  write: push a tag and delete tags.
-  admin: manage the repository.
-end note
-
-note bottom of TeamRepositoryPermission
-  One row per team and repository.
-  The team and repository belong
-  to the same organization.
+note bottom of HarborProject
+  Repositories are created by docker push.
+  The project "library" holds the official repositories.
+  Visibility is a property of the project.
 end note
 
 @enduml

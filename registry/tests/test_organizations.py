@@ -9,6 +9,7 @@ from PIL import Image
 
 from registry.forms import OrganizationCreateForm, OrganizationSettingsForm
 from registry.models import Organization, User
+from registry.tests.harbor_fake import HarborTestCase
 
 
 def uploaded_image(name="organization.png", color="blue"):
@@ -17,7 +18,7 @@ def uploaded_image(name="organization.png", color="blue"):
     return SimpleUploadedFile(name, content.getvalue(), content_type="image/png")
 
 
-class TemporaryMediaTestCase(TestCase):
+class TemporaryMediaTestCase(HarborTestCase):
     def setUp(self):
         super().setUp()
         self.media_directory = tempfile.TemporaryDirectory()
@@ -117,7 +118,7 @@ class OrganizationModelAndFormTests(TemporaryMediaTestCase):
             instance=organization,
         )
 
-        self.assertEqual(list(form.fields), ["description", "image"])
+        self.assertEqual(list(form.fields), ["description", "image", "public"])
         self.assertTrue(form.is_valid(), form.errors)
         saved = form.save()
         self.assertEqual(saved.name, "dockbay")
@@ -164,6 +165,7 @@ class OrganizationPageTests(TemporaryMediaTestCase):
             image=uploaded_image(),
         )
         self.organization.members.add(self.member)
+        self.harbor.create_project("dockbay", public=False)
         self.client.login(username="milan", password="milan-pass-1")
 
     def test_an_authenticated_user_creates_and_opens_an_organization(self):
@@ -173,10 +175,16 @@ class OrganizationPageTests(TemporaryMediaTestCase):
                 "name": "harbor",
                 "description": "Another community.",
                 "image": uploaded_image("harbor.png", "green"),
+                "public": "on",
             },
         )
 
         self.assertRedirects(response, "/organizations/harbor/")
+        self.assertTrue(self.harbor.projects["harbor"]["public"])
+        self.assertEqual(
+            self.harbor.projects["harbor"]["members"],
+            {"milan": 1},
+        )
         organization = Organization.objects.get(name="harbor")
         self.assertEqual(organization.owner, self.owner)
         self.assertTrue(organization.members.filter(pk=self.owner.pk).exists())
@@ -377,3 +385,56 @@ class OrganizationPageTests(TemporaryMediaTestCase):
         ):
             response = self.client.get(path)
             self.assertRedirects(response, f"/login/?next={path}")
+
+
+class OrganizationHarborTests(TemporaryMediaTestCase):
+    def setUp(self):
+        super().setUp()
+        self.owner = User.objects.create_user(username="milan", password="milan-pass-1")
+        self.candidate = User.objects.create_user(username="ana", password="ana-pass-word-1")
+        self.client.login(username="milan", password="milan-pass-1")
+
+    def create(self, name="acme"):
+        return self.client.post(
+            "/organizations/new/",
+            {"name": name, "description": "d", "image": uploaded_image()},
+        )
+
+    def test_harbor_failure_creates_no_organization(self):
+        self.harbor.down = True
+
+        response = self.create()
+
+        self.assertContains(response, "Harbor error")
+        self.assertFalse(Organization.objects.exists())
+
+    def test_name_cannot_equal_a_username(self):
+        response = self.create("ana")
+
+        self.assertContains(response, "That name is taken.")
+        self.assertFalse(Organization.objects.exists())
+
+    def test_adding_a_member_adds_them_to_the_harbor_project(self):
+        self.create()
+        self.client.post("/organizations/acme/members/", {"user": self.candidate.pk})
+
+        self.assertEqual(self.harbor.projects["acme"]["members"]["ana"], 2)
+
+    def test_settings_change_project_visibility(self):
+        self.create()
+        self.client.post(
+            "/organizations/acme/settings/",
+            {"description": "d", "public": "on"},
+        )
+
+        self.assertTrue(self.harbor.projects["acme"]["public"])
+
+    def test_deactivating_deletes_the_harbor_project_and_its_repositories(self):
+        self.create()
+        self.harbor.push("acme", "service")
+
+        self.client.post("/organizations/acme/deactivate/")
+
+        self.assertNotIn("acme", self.harbor.projects)
+        self.assertNotIn(("acme", "service"), self.harbor.repositories)
+        self.assertFalse(Organization.objects.exists())

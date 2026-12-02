@@ -1,146 +1,302 @@
-from django.test import TestCase
+from unittest.mock import patch
 
-from registry.forms import RepositoryCreateForm
-from registry.models import Repository, User
+from django.test import override_settings
 
-
-class RepositoryTests(TestCase):
-    def test_full_name_is_username_and_name(self):
-        owner = User.objects.create_user(username="milan", password="milan-pass-1")
-        repository = Repository.objects.create(
-            owner=owner,
-            name="api",
-            description="An API image.",
-            visibility=Repository.Visibility.PUBLIC,
-        )
-
-        self.assertEqual(repository.full_name, "milan/api")
-
-    def test_the_same_owner_cannot_reuse_a_name(self):
-        owner = User.objects.create_user(username="milan", password="milan-pass-1")
-        Repository.objects.create(
-            owner=owner,
-            name="api",
-            description="An API image.",
-            visibility=Repository.Visibility.PUBLIC,
-        )
-        form = RepositoryCreateForm(
-            owner,
-            data={
-                "name": "api",
-                "description": "Another one.",
-                "visibility": Repository.Visibility.PRIVATE,
-            },
-        )
-
-        self.assertFalse(form.is_valid())
-        self.assertIn("name", form.errors)
-
-    def test_another_owner_can_use_the_same_name(self):
-        milan = User.objects.create_user(username="milan", password="milan-pass-1")
-        ana = User.objects.create_user(username="ana", password="ana-admin-pass-1")
-        Repository.objects.create(
-            owner=milan,
-            name="api",
-            description="Milan's API.",
-            visibility=Repository.Visibility.PUBLIC,
-        )
-        form = RepositoryCreateForm(
-            ana,
-            data={
-                "name": "api",
-                "description": "Ana's API.",
-                "visibility": Repository.Visibility.PUBLIC,
-            },
-        )
-
-        self.assertTrue(form.is_valid())
+from registry import harbor
+from registry.models import Organization, User
+from registry.tests.harbor_fake import HarborTestCase
 
 
-class RepositoryPageTests(TestCase):
+class RepositoryTestCase(HarborTestCase):
     def setUp(self):
-        self.owner = User.objects.create_user(username="milan", password="milan-pass-1")
-        self.other = User.objects.create_user(username="ana", password="ana-admin-pass-1")
-        self.client.login(username="milan", password="milan-pass-1")
-
-    def test_owner_creates_lists_filters_and_opens_a_repository(self):
-        created = self.client.post(
-            "/repositories/new/",
-            {
-                "name": "api",
-                "description": "An API image.",
-                "visibility": "public",
-            },
+        super().setUp()
+        self.ana = User.objects.create_user(username="ana", password="ana-pass-word-1")
+        self.milan = User.objects.create_user(username="milan", password="milan-pass-1")
+        self.admin = User.objects.create_user(
+            username="admin", password="admin-pass-word-1", is_staff=True
         )
-        self.assertRedirects(created, "/repositories/milan/api/")
+        for username in ("ana", "milan"):
+            self.harbor.provision_user(username, "", "x")
 
-        listed = self.client.get("/repositories/")
-        self.assertContains(listed, "milan/api")
 
-        filtered = self.client.get("/repositories/", {"name": "api", "visibility": "public"})
-        self.assertContains(filtered, "milan/api")
-        hidden = self.client.get("/repositories/", {"visibility": "private"})
-        self.assertNotContains(hidden, "milan/api")
+class RepositoryListTests(RepositoryTestCase):
+    def test_lists_only_own_repositories_from_harbor(self):
+        self.harbor.push("ana", "api")
+        self.harbor.push("milan", "web")
+        self.client.force_login(self.ana)
+        response = self.client.get("/repositories/")
+        self.assertContains(response, "ana/api")
+        self.assertNotContains(response, "milan/web")
 
-        detail = self.client.get("/repositories/milan/api/")
-        self.assertContains(detail, "An API image.")
-        self.assertContains(detail, "public")
+    def test_filters_by_name_and_visibility(self):
+        self.harbor.push("ana", "api")
+        self.harbor.push("ana", "worker")
+        self.harbor.set_project_public("ana", True)
+        self.client.force_login(self.ana)
+        self.assertNotContains(self.client.get("/repositories/?name=api"), "ana/worker")
+        self.assertContains(self.client.get("/repositories/?visibility=public"), "ana/api")
+        self.assertNotContains(self.client.get("/repositories/?visibility=private"), "ana/api")
 
-    def test_owner_changes_description_and_visibility_but_not_the_name(self):
-        Repository.objects.create(
-            owner=self.owner,
-            name="api",
-            description="An API image.",
-            visibility=Repository.Visibility.PUBLIC,
+    def test_includes_organization_repositories_for_members(self):
+        organization = Organization.objects.create(owner=self.ana, name="acme", description="d")
+        self.harbor.create_project("acme", public=False)
+        self.harbor.push("acme", "service")
+        self.client.force_login(self.ana)
+        self.assertContains(self.client.get("/repositories/"), "acme/service")
+        listed = self.client.get(f"/organizations/{organization.name}/repositories/")
+        self.assertContains(listed, "acme/service")
+        self.client.force_login(self.milan)
+        self.assertEqual(self.client.get("/organizations/acme/repositories/").status_code, 404)
+
+    def test_administrators_see_official_repositories(self):
+        self.harbor.push("library", "alpine")
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get("/repositories/"), "library/alpine")
+
+    def test_requires_login(self):
+        self.assertEqual(self.client.get("/repositories/").status_code, 302)
+
+    def test_reports_unreachable_harbor(self):
+        self.harbor.down = True
+        self.client.force_login(self.ana)
+        self.assertContains(self.client.get("/repositories/"), "Harbor is not reachable.")
+
+
+@override_settings(HARBOR_PUBLIC_HOST="registry.local:8080")
+class RepositoryDetailTests(RepositoryTestCase):
+    def test_shows_artifacts_with_metadata_and_pull_command(self):
+        self.harbor.push("ana", "api", tag="v1", description="An API.")
+        self.harbor.set_project_public("ana", True)
+        response = self.client.get("/repositories/ana/api/")
+        self.assertContains(response, "An API.")
+        self.assertContains(response, "docker pull registry.local:8080/ana/api:v1")
+        self.assertContains(response, "linux/amd64")
+        self.assertContains(response, "1.0\xa0KB")
+
+    def test_private_repository_is_visible_to_its_owner_only(self):
+        self.harbor.push("ana", "api")
+        self.assertEqual(self.client.get("/repositories/ana/api/").status_code, 404)
+        self.client.force_login(self.milan)
+        self.assertEqual(self.client.get("/repositories/ana/api/").status_code, 404)
+        self.client.force_login(self.ana)
+        self.assertEqual(self.client.get("/repositories/ana/api/").status_code, 200)
+
+    def test_missing_repository_is_404(self):
+        self.assertEqual(self.client.get("/repositories/ana/ghost/").status_code, 404)
+
+    def test_owner_sees_settings_and_delete_links(self):
+        self.harbor.push("ana", "api")
+        self.client.force_login(self.ana)
+        response = self.client.get("/repositories/ana/api/")
+        self.assertContains(response, "/repositories/ana/api/settings/")
+        self.assertContains(response, "/repositories/ana/api/tags/latest/delete/")
+
+
+class RepositorySettingsTests(RepositoryTestCase):
+    def setUp(self):
+        super().setUp()
+        self.harbor.push("ana", "api")
+
+    def test_owner_updates_description_and_project_visibility_in_harbor(self):
+        self.client.force_login(self.ana)
+        response = self.client.post(
+            "/repositories/ana/api/settings/",
+            {"description": "New text", "public": "on"},
         )
+        self.assertRedirects(response, "/repositories/ana/api/")
+        self.assertEqual(self.harbor.repositories[("ana", "api")]["description"], "New text")
+        self.assertTrue(self.harbor.projects["ana"]["public"])
+
+    def test_other_users_cannot_change_settings(self):
+        self.harbor.set_project_public("ana", True)
+        self.client.force_login(self.milan)
+        response = self.client.post("/repositories/ana/api/settings/", {"description": "x"})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.harbor.repositories[("ana", "api")]["description"], "")
+
+    def test_harbor_failure_is_shown(self):
+        self.client.force_login(self.ana)
+        with patch(
+            "registry.harbor.set_project_public",
+            side_effect=harbor.HarborError("nope"),
+        ):
+            response = self.client.post("/repositories/ana/api/settings/", {"description": "x"})
+        self.assertContains(response, "Harbor error: nope")
+
+
+class RepositoryDeleteTests(RepositoryTestCase):
+    def setUp(self):
+        super().setUp()
+        self.harbor.push("ana", "api")
+
+    def test_owner_deletes_repository_in_harbor(self):
+        self.client.force_login(self.ana)
+        self.assertEqual(self.client.get("/repositories/ana/api/delete/").status_code, 200)
+        response = self.client.post("/repositories/ana/api/delete/")
+        self.assertRedirects(response, "/repositories/")
+        self.assertNotIn(("ana", "api"), self.harbor.repositories)
+
+    def test_other_users_cannot_delete(self):
+        self.harbor.set_project_public("ana", True)
+        self.client.force_login(self.milan)
+        self.assertEqual(self.client.post("/repositories/ana/api/delete/").status_code, 403)
+        self.assertIn(("ana", "api"), self.harbor.repositories)
+
+    def test_only_administrators_delete_official_repositories(self):
+        self.harbor.push("library", "alpine")
+        self.client.force_login(self.ana)
+        self.assertEqual(self.client.post("/repositories/library/alpine/delete/").status_code, 403)
+        self.client.force_login(self.admin)
+        self.client.post("/repositories/library/alpine/delete/")
+        self.assertNotIn(("library", "alpine"), self.harbor.repositories)
+
+
+class TagDeleteTests(RepositoryTestCase):
+    def setUp(self):
+        super().setUp()
+        self.harbor.push("ana", "api", tag="v1")
+
+    def test_owner_deletes_tag_in_harbor(self):
+        self.client.force_login(self.ana)
+        response = self.client.post("/repositories/ana/api/tags/v1/delete/")
+        self.assertRedirects(response, "/repositories/ana/api/")
+        self.assertEqual(self.harbor.repositories[("ana", "api")]["artifacts"][0]["tags"], [])
+
+    def test_unknown_tag_is_404(self):
+        self.client.force_login(self.ana)
+        self.assertEqual(self.client.post("/repositories/ana/api/tags/v9/delete/").status_code, 404)
+
+    def test_other_users_cannot_delete_tags(self):
+        self.harbor.set_project_public("ana", True)
+        self.client.force_login(self.milan)
+        self.assertEqual(self.client.post("/repositories/ana/api/tags/v1/delete/").status_code, 403)
+
+    def test_organization_members_can_delete_tags(self):
+        organization = Organization.objects.create(owner=self.ana, name="acme", description="d")
+        organization.members.add(self.milan)
+        self.harbor.create_project("acme", public=False)
+        self.harbor.push("acme", "service", tag="v1")
+        self.client.force_login(self.milan)
+        self.client.post("/repositories/acme/service/tags/v1/delete/")
+        self.assertEqual(self.harbor.repositories[("acme", "service")]["artifacts"][0]["tags"], [])
+        self.assertEqual(self.client.post("/repositories/acme/service/delete/").status_code, 403)
+
+
+class RepositoryCreateTests(RepositoryTestCase):
+    def test_repositories_page_shows_create_form_with_project_dropdown(self):
+        organization = Organization.objects.create(owner=self.ana, name="acme", description="d")
+        self.client.force_login(self.ana)
+        response = self.client.get("/repositories/")
+        self.assertContains(response, '<select name="project"')
+        self.assertContains(response, '<option value="ana"')
+        self.assertContains(response, f'<option value="{organization.name}"')
+        self.assertNotContains(response, '<option value="library"')
+        self.assertNotContains(response, "docker push")
+
+        self.client.force_login(self.admin)
+        admin_response = self.client.get("/repositories/")
+        self.assertContains(admin_response, '<option value="library"')
+
+    def test_user_creates_personal_repository_via_form(self):
+        self.client.force_login(self.ana)
+        self.assertEqual(self.client.get("/repositories/new/").status_code, 200)
 
         response = self.client.post(
-            "/repositories/milan/api/settings/",
-            {"description": "Updated image.", "visibility": "private", "name": "renamed"},
+            "/repositories/new/",
+            {
+                "project": "ana",
+                "name": "web-app",
+                "description": "Web service",
+                "tag": "v1",
+                "public": "on",
+            },
         )
 
-        self.assertRedirects(response, "/repositories/milan/api/")
-        repository = Repository.objects.get(owner=self.owner)
-        self.assertEqual(repository.name, "api")
-        self.assertEqual(repository.description, "Updated image.")
-        self.assertEqual(repository.visibility, Repository.Visibility.PRIVATE)
-
-    def test_owner_deletes_the_repository(self):
-        Repository.objects.create(
-            owner=self.owner,
-            name="api",
-            description="An API image.",
-            visibility=Repository.Visibility.PUBLIC,
-        )
-
-        response = self.client.post("/repositories/milan/api/delete/")
-
-        self.assertRedirects(response, "/repositories/")
-        self.assertFalse(Repository.objects.filter(owner=self.owner, name="api").exists())
-
-    def test_another_user_cannot_change_or_see_a_private_repository(self):
-        Repository.objects.create(
-            owner=self.owner,
-            name="secret",
-            description="Hidden.",
-            visibility=Repository.Visibility.PRIVATE,
-        )
-        Repository.objects.create(
-            owner=self.owner,
-            name="api",
-            description="An API image.",
-            visibility=Repository.Visibility.PUBLIC,
-        )
-        self.client.login(username="ana", password="ana-admin-pass-1")
-
-        self.assertEqual(self.client.get("/repositories/milan/secret/").status_code, 404)
-        self.assertEqual(self.client.get("/repositories/milan/api/").status_code, 200)
+        self.assertRedirects(response, "/repositories/ana/web-app/")
+        self.assertIn(("ana", "web-app"), self.harbor.repositories)
+        self.assertEqual(self.harbor.repositories[("ana", "web-app")]["description"], "Web service")
         self.assertEqual(
-            self.client.post(
-                "/repositories/milan/api/settings/",
-                {"description": "Taken.", "visibility": "private"},
-            ).status_code,
-            403,
+            self.harbor.repositories[("ana", "web-app")]["artifacts"][0]["tags"],
+            ["v1"],
         )
-        self.assertEqual(self.client.post("/repositories/milan/api/delete/").status_code, 403)
-        self.assertTrue(Repository.objects.filter(owner=self.owner, name="api").exists())
+        self.assertTrue(self.harbor.projects["ana"]["public"])
+
+    def test_user_creates_organization_repository_via_project_dropdown(self):
+        Organization.objects.create(owner=self.ana, name="acme", description="d")
+        self.harbor.create_project("acme", public=False)
+        self.client.force_login(self.ana)
+
+        response = self.client.post(
+            "/repositories/new/",
+            {
+                "project": "acme",
+                "name": "api",
+                "description": "Org API",
+                "tag": "latest",
+            },
+        )
+
+        self.assertRedirects(response, "/repositories/acme/api/")
+        self.assertIn(("acme", "api"), self.harbor.repositories)
+
+    def test_user_cannot_create_repository_in_another_users_project(self):
+        self.client.force_login(self.ana)
+
+        response = self.client.post(
+            "/repositories/new/",
+            {"project": "milan", "name": "api", "description": "", "tag": "latest"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(("milan", "api"), self.harbor.repositories)
+
+    def test_rejects_duplicate_repository_name(self):
+        self.harbor.push("ana", "api")
+        self.client.force_login(self.ana)
+
+        response = self.client.post(
+            "/repositories/new/",
+            {"project": "ana", "name": "api", "description": "", "tag": "latest"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "A repository with this name already exists.")
+
+    def test_organization_member_creates_organization_repository(self):
+        organization = Organization.objects.create(owner=self.ana, name="acme", description="d")
+        organization.members.add(self.milan)
+        self.harbor.create_project("acme", public=False)
+        self.client.force_login(self.milan)
+
+        response = self.client.post(
+            "/organizations/acme/repositories/new/",
+            {"name": "worker", "description": "Worker", "tag": "latest"},
+        )
+
+        self.assertRedirects(response, "/repositories/acme/worker/")
+        self.assertIn(("acme", "worker"), self.harbor.repositories)
+
+    def test_only_administrators_can_create_official_repositories(self):
+        self.client.force_login(self.ana)
+        self.assertEqual(self.client.get("/official/new/").status_code, 403)
+
+        self.client.force_login(self.admin)
+        response = self.client.post(
+            "/official/new/",
+            {"name": "alpine", "description": "Base", "tag": "3.20", "public": "on"},
+        )
+
+        self.assertRedirects(response, "/repositories/library/alpine/")
+        self.assertIn(("library", "alpine"), self.harbor.repositories)
+
+    def test_harbor_error_is_shown_on_form(self):
+        self.harbor.down = True
+        self.client.force_login(self.ana)
+
+        response = self.client.post(
+            "/repositories/new/",
+            {"project": "ana", "name": "api", "description": "", "tag": "latest"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Harbor error")

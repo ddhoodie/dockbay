@@ -18,8 +18,8 @@ services:
       - ALLOWED_HOSTS=localhost,127.0.0.1
       - HARBOR_URL=http://proxy:8080
       - HARBOR_PUBLIC_HOST=localhost:8080
-      - HARBOR_ADMIN_USERNAME=admin
-      - HARBOR_ADMIN_PASSWORD=Harbor12345
+      - HARBOR_USER=${HARBOR_USER:-admin}
+      - HARBOR_PASSWORD=${HARBOR_PASSWORD:-Harbor12345}
     networks:
       - default
       - harbor

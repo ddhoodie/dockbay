@@ -6,9 +6,10 @@
   <h1>{{ repository.full_name }}</h1>
   <p>{{ repository.description }}</p>
   <p>Visibility: {{ repository.visibility }}</p>
-  <p>Stars: {{ repository.star_count }}</p>
+  <p>Pulls: {{ repository.pull_count }}</p>
+  <p>Stars: {{ star_count }}</p>
   {% if can_star and not has_starred %}
-    <form method="post" action="{% url 'repository_star' repository.id %}">
+    <form method="post" action="{{ repository.get_star_url }}">
       {% csrf_token %}
       <button type="submit">Star</button>
     </form>
@@ -22,36 +23,29 @@
     <p><a href="{{ repository.get_settings_url }}">Settings</a></p>
     <p><a href="{{ repository.get_delete_url }}">Delete</a></p>
   {% endif %}
-  <h2>Tags</h2>
-  {% if can_write %}
-    <p><a href="{{ repository.get_tag_create_url }}">New push</a></p>
-  {% endif %}
-  <form method="get">
-    <p>
-      <label for="tag-name">Name</label>
-      <input id="tag-name" name="name" value="{{ name }}">
-    </p>
-    <p>
-      <label for="sort">Sort</label>
-      <select id="sort" name="sort">
-        <option value="name" {% if sort == "name" %}selected{% endif %}>Name</option>
-        <option value="created" {% if sort == "created" %}selected{% endif %}>Newest</option>
-      </select>
-    </p>
-    <button type="submit">Apply</button>
-  </form>
+  <h2>Images</h2>
   <ul>
-    {% for tag in tags %}
+    {% for artifact in artifacts %}
       <li>
-        {{ repository.full_name }}:{{ tag.name }}
-        by {{ tag.author }}
-        <time datetime="{{ tag.created_at|date:'c' }}">{{ tag.created_at|date:"Y-m-d H:i" }}</time>
-        {% if can_write %}
-          <a href="{{ tag.get_delete_url }}">Delete</a>
-        {% endif %}
+        <code>{{ artifact.digest }}</code>
+        {% if artifact.os %}{{ artifact.os }}/{{ artifact.architecture }}{% endif %}
+        {{ artifact.size|filesizeformat }}
+        {{ artifact.push_time }}
+        <ul>
+          {% for tag in artifact.tags %}
+            <li>
+              <code>docker pull {{ pull_host }}/{{ repository.full_name }}:{{ tag }}</code>
+              {% if can_write %}
+                <a href="{% url 'tag_delete' repository.project repository.name tag %}">Delete</a>
+              {% endif %}
+            </li>
+          {% empty %}
+            <li>Untagged.</li>
+          {% endfor %}
+        </ul>
       </li>
     {% empty %}
-      <li>No tags.</li>
+      <li>No images.</li>
     {% endfor %}
   </ul>
 {% endblock %}
