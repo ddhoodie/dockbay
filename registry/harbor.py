@@ -166,9 +166,11 @@ def _user_id(username):
     raise HarborNotFound(f"Harbor user {username} does not exist.")
 
 
-def provision_user(username, email, password):
+def provision_user(username, email, password, is_admin=False):
     """Create (or update the password of) the Harbor user and give them their own project.
 
+    Administrators are also added as ProjectAdmin of the official `library` project so
+    their `docker push` to official repositories works directly against Harbor.
     Safe to call repeatedly, so it also repairs accounts that do not exist in Harbor yet.
     """
     try:
@@ -192,6 +194,11 @@ def provision_user(username, email, password):
         add_project_member(username, username, ROLE_PROJECT_ADMIN)
     except HarborConflict:
         pass
+    if is_admin:
+        try:
+            add_project_member(OFFICIAL_PROJECT, username, ROLE_PROJECT_ADMIN)
+        except HarborConflict:
+            pass
 
 
 # ---- repositories ----------------------------------------------------------------------

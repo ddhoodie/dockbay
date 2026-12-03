@@ -11,8 +11,10 @@ from registry.catalog import (
     OWNER,
     can_star,
     get_repository,
+    invalidate_cache,
     namespace_repositories,
     namespace_role,
+    repository_artifacts,
 )
 from registry.forms import RepositoryCreateForm, RepositorySettingsForm
 from registry.models import Organization, Star
@@ -21,10 +23,10 @@ from registry.roles import is_administrator
 
 
 def _namespaces(user):
+    if is_administrator(user):
+        return [harbor.OFFICIAL_PROJECT]
     names = [user.username]
     names += list(Organization.objects.filter(members=user).values_list("name", flat=True))
-    if is_administrator(user):
-        names.append(harbor.OFFICIAL_PROJECT)
     return names
 
 
@@ -48,9 +50,10 @@ def repository_list(request):
     except harbor.HarborError:
         error = "Harbor is not reachable."
     repositories, name, visibility = _filtered(repositories, request)
+    default_project = namespaces[0]
     create_form = RepositoryCreateForm(
         projects=namespaces,
-        initial={"project": request.user.username, "public": _project_is_public(request.user.username)},
+        initial={"project": default_project, "public": _project_is_public(default_project)},
     )
     return render(
         request,
@@ -93,11 +96,12 @@ def organization_repository_list(request, name):
 
 @login_required
 def repository_create(request):
+    namespaces = _namespaces(request.user)
     return _create_repository_view(
         request,
-        request.user.username,
-        heading="New repository",
-        projects=_namespaces(request.user),
+        namespaces[0],
+        heading="New official repository" if is_administrator(request.user) else "New repository",
+        projects=namespaces,
     )
 
 
@@ -175,6 +179,7 @@ def _create_repository_view(request, project, heading, projects=None):
         except harbor.HarborError as error:
             form.add_error(None, f"Harbor error: {error}")
         else:
+            invalidate_cache()
             return redirect("repository_detail", project=target_project, name=name)
     return render(
         request,
@@ -183,24 +188,57 @@ def _create_repository_view(request, project, heading, projects=None):
     )
 
 
+def _filter_and_sort_tags(artifacts, name, sort):
+    tags = []
+    query = name.lower()
+    for artifact in artifacts:
+        for tag in artifact.get("tags") or []:
+            if query and query not in tag.lower():
+                continue
+            tags.append(
+                {
+                    "name": tag,
+                    "digest": artifact["digest"],
+                    "size": artifact.get("size", 0),
+                    "os": artifact.get("os", ""),
+                    "architecture": artifact.get("architecture", ""),
+                    "push_time": artifact.get("push_time", ""),
+                }
+            )
+    if sort == "created":
+        tags.sort(key=lambda item: item["name"])
+        tags.sort(key=lambda item: item["push_time"], reverse=True)
+    else:
+        tags.sort(key=lambda item: item["name"])
+    return tags
+
+
 def repository_detail(request, project, name):
     repository = _visible_repository(request, project, name)
     try:
-        artifacts = harbor.list_artifacts(project, name)
+        artifacts = repository_artifacts(project, name)
     except harbor.HarborError:
         artifacts = []
+    tag_name = request.GET.get("name", "").strip()
+    sort = request.GET.get("sort", "name")
+    if sort not in {"name", "created"}:
+        sort = "name"
+    tags = _filter_and_sort_tags(artifacts, tag_name, sort)
     role = namespace_role(request.user, project)
-    full_name = repository.full_name
+    harbor_name = repository.harbor_name
     return render(
         request,
         "registry/repository_detail.html",
         {
             "repository": repository,
             "artifacts": artifacts,
+            "tags": tags,
+            "name": tag_name,
+            "sort": sort,
             "can_star": can_star(request.user, repository),
             "has_starred": request.user.is_authenticated
-            and Star.objects.filter(user=request.user, repository=full_name).exists(),
-            "star_count": Star.objects.filter(repository=full_name).count(),
+            and Star.objects.filter(user=request.user, repository=harbor_name).exists(),
+            "star_count": Star.objects.filter(repository=harbor_name).count(),
             "can_write": role in {OWNER, MEMBER},
             "can_admin": role == OWNER,
             "pull_host": _push_host(),
@@ -222,6 +260,7 @@ def repository_settings(request, project, name):
         except harbor.HarborError as error:
             form.add_error(None, f"Harbor error: {error}")
         else:
+            invalidate_cache()
             return redirect("repository_detail", project=project, name=name)
     return render(
         request,
@@ -240,6 +279,8 @@ def repository_delete(request, project, name):
         except harbor.HarborError as exc:
             error = f"Harbor error: {exc}"
         else:
+            Star.objects.filter(repository=repository.harbor_name).delete()
+            invalidate_cache()
             return redirect("repository_list")
     return render(
         request,
@@ -265,6 +306,7 @@ def tag_delete(request, project, name, tag):
         except harbor.HarborError as exc:
             error = f"Harbor error: {exc}"
         else:
+            invalidate_cache()
             return redirect("repository_detail", project=project, name=name)
     return render(
         request,
@@ -279,7 +321,12 @@ def repository_star(request, project, name):
     repository = _visible_repository(request, project, name)
     if not can_star(request.user, repository):
         raise PermissionDenied("You cannot star this repository.")
-    Star.objects.get_or_create(user=request.user, repository=repository.full_name)
+    star, created = Star.objects.get_or_create(
+        user=request.user,
+        repository=repository.harbor_name,
+    )
+    if not created:
+        star.delete()
     return redirect(repository.get_absolute_url())
 
 

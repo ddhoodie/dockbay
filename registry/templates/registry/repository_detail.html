@@ -8,13 +8,11 @@
   <p>Visibility: {{ repository.visibility }}</p>
   <p>Pulls: {{ repository.pull_count }}</p>
   <p>Stars: {{ star_count }}</p>
-  {% if can_star and not has_starred %}
+  {% if can_star %}
     <form method="post" action="{{ repository.get_star_url }}">
       {% csrf_token %}
-      <button type="submit">Star</button>
+      <button type="submit">{% if has_starred %}Unstar{% else %}Star{% endif %}</button>
     </form>
-  {% elif has_starred %}
-    <p>Starred</p>
   {% endif %}
   {% for badge in repository.badges %}
     <p>{{ badge }}</p>
@@ -23,29 +21,32 @@
     <p><a href="{{ repository.get_settings_url }}">Settings</a></p>
     <p><a href="{{ repository.get_delete_url }}">Delete</a></p>
   {% endif %}
-  <h2>Images</h2>
+  <h2>Tags</h2>
+  <form method="get">
+    <p>
+      <label for="tag-name">Name</label>
+      <input id="tag-name" name="name" value="{{ name }}">
+    </p>
+    <p>
+      <label for="sort">Sort</label>
+      <select id="sort" name="sort">
+        <option value="name" {% if sort == "name" %}selected{% endif %}>Name</option>
+        <option value="created" {% if sort == "created" %}selected{% endif %}>Newest</option>
+      </select>
+    </p>
+    <button type="submit">Apply</button>
+  </form>
   <ul>
-    {% for artifact in artifacts %}
+    {% for tag in tags %}
       <li>
-        <code>{{ artifact.digest }}</code>
-        {% if artifact.os %}{{ artifact.os }}/{{ artifact.architecture }}{% endif %}
-        {{ artifact.size|filesizeformat }}
-        {{ artifact.push_time }}
-        <ul>
-          {% for tag in artifact.tags %}
-            <li>
-              <code>docker pull {{ pull_host }}/{{ repository.full_name }}:{{ tag }}</code>
-              {% if can_write %}
-                <a href="{% url 'tag_delete' repository.project repository.name tag %}">Delete</a>
-              {% endif %}
-            </li>
-          {% empty %}
-            <li>Untagged.</li>
-          {% endfor %}
-        </ul>
+        <code>docker pull {{ pull_host }}/{{ repository.harbor_name }}:{{ tag.name }}</code>
+        ({{ tag.digest|truncatechars:20 }}{% if tag.os %}, {{ tag.os }}/{{ tag.architecture }}{% endif %}, {{ tag.size|filesizeformat }}{% if tag.push_time %}, {{ tag.push_time }}{% endif %})
+        {% if can_write %}
+          <a href="{% url 'tag_delete' repository.project repository.name tag.name %}">Delete</a>
+        {% endif %}
       </li>
     {% empty %}
-      <li>No images.</li>
+      <li>No tags.</li>
     {% endfor %}
   </ul>
 {% endblock %}

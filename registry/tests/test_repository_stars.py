@@ -24,10 +24,14 @@ class StarTests(HarborTestCase):
         self.assertTrue(Star.objects.filter(user=self.milan, repository="ana/api").exists())
         self.assertContains(self.client.get("/repositories/ana/api/"), "Stars: 1")
 
-    def test_starring_twice_counts_once(self):
+    def test_starring_twice_unstars_repository(self):
         self.star(self.milan)
+        self.assertContains(self.client.get("/repositories/ana/api/"), "Unstar")
         self.star(self.milan)
-        self.assertEqual(Star.objects.count(), 1)
+        self.assertEqual(Star.objects.count(), 0)
+        detail = self.client.get("/repositories/ana/api/")
+        self.assertContains(detail, "Stars: 0")
+        self.assertContains(detail, ">Star<")
 
     def test_owner_cannot_star_their_own_repository(self):
         self.assertEqual(self.star(self.ana).status_code, 403)
@@ -56,3 +60,16 @@ class StarTests(HarborTestCase):
         self.assertContains(self.client.get("/users/milan/"), "ana/api")
         self.harbor.set_project_public("ana", False)
         self.assertNotContains(self.client.get("/users/milan/"), "ana/api")
+
+    def test_profile_hides_deleted_starred_repositories(self):
+        self.star(self.milan)
+        self.harbor.delete_repository("ana", "api")
+        self.assertNotContains(self.client.get("/users/milan/"), "ana/api")
+
+    def test_official_starred_repository_displays_without_library_prefix(self):
+        self.harbor.push("library", "alpine")
+        self.star(self.milan, "/repositories/library/alpine/star/")
+        self.assertTrue(Star.objects.filter(user=self.milan, repository="library/alpine").exists())
+        profile = self.client.get("/users/milan/")
+        self.assertContains(profile, ">alpine</a>")
+        self.assertNotContains(profile, ">library/alpine</a>")

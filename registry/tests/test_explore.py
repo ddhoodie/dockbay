@@ -32,13 +32,13 @@ class ExploreTests(HarborTestCase):
         names = self.names()
         self.assertEqual(
             names,
-            ["ana/api", "ana/secret", "library/alpine", "luka/web", "milan/api-gateway"],
+            ["ana/api", "ana/secret", "alpine", "luka/web", "milan/api-gateway"],
         )
         self.assertNotIn("hidden/private-api", names)
 
     def test_search_matches_name_namespace_and_description_by_relevance(self):
         self.assertEqual(self.names("api"), ["ana/api", "milan/api-gateway", "luka/web"])
-        self.assertEqual(self.names("ALPINE"), ["library/alpine"])
+        self.assertEqual(self.names("ALPINE"), ["alpine"])
         self.assertEqual(self.names("milan"), ["milan/api-gateway"])
 
     def test_badge_filters(self):
@@ -46,7 +46,7 @@ class ExploreTests(HarborTestCase):
             response = self.client.get("/explore/", {"badge": value})
             return [repo.full_name for repo in response.context["repositories"]]
 
-        self.assertEqual(badge("official"), ["library/alpine"])
+        self.assertEqual(badge("official"), ["alpine"])
         self.assertEqual(badge("verified"), ["ana/api", "ana/secret"])
         self.assertEqual(badge("sponsored"), ["milan/api-gateway"])
         self.assertEqual(len(badge("unknown")), 5)
@@ -58,3 +58,15 @@ class ExploreTests(HarborTestCase):
     def test_reports_unreachable_harbor(self):
         self.harbor.down = True
         self.assertContains(self.client.get("/explore/"), "Harbor is not reachable.")
+
+    def test_explore_uses_cache_and_invalidates_on_change(self):
+        from unittest.mock import patch
+
+        with patch("registry.harbor.list_projects", wraps=self.harbor.list_projects) as spy:
+            self.client.get("/explore/")
+            self.client.get("/explore/", {"q": "api"})
+            self.assertEqual(spy.call_count, 1)
+
+            self.harbor.push("ana", "fresh")
+            self.client.get("/explore/")
+            self.assertEqual(spy.call_count, 2)

@@ -4,13 +4,13 @@ from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 
-from registry import harbor
+from registry import catalog, harbor
 from registry.forms import (
     OrganizationCreateForm,
     OrganizationMemberForm,
     OrganizationSettingsForm,
 )
-from registry.models import Organization
+from registry.models import Organization, Star
 
 
 @login_required
@@ -45,6 +45,7 @@ def organization_create(request):
         except harbor.HarborError as error:
             form.add_error(None, f"Harbor error: {error}")
         else:
+            catalog.invalidate_cache()
             return redirect("organization_detail", name=organization.name)
     return render(
         request,
@@ -83,6 +84,7 @@ def organization_settings(request, name):
             form.add_error(None, f"Harbor error: {error}")
         else:
             form.save()
+            catalog.invalidate_cache()
             return redirect("organization_detail", name=organization.name)
     return render(
         request,
@@ -142,6 +144,7 @@ def organization_deactivate(request, name):
         try:
             with transaction.atomic():
                 organization.delete()
+                Star.objects.filter(repository__startswith=f"{name}/").delete()
                 try:
                     harbor.delete_project(name)
                 except harbor.HarborNotFound:
@@ -149,6 +152,7 @@ def organization_deactivate(request, name):
         except harbor.HarborError as exc:
             error = f"Harbor error: {exc}"
         else:
+            catalog.invalidate_cache()
             return redirect("organization_list")
     return render(
         request,

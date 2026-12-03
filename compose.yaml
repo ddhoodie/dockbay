@@ -8,6 +8,7 @@ services:
       - "8000"
     volumes:
       - static_volume:/app/staticfiles
+      - logs_volume:/app/logs
     environment:
       - POSTGRES_DB=dockbay
       - POSTGRES_USER=dockbay
@@ -16,6 +17,8 @@ services:
       - POSTGRES_PORT=5432
       - REDIS_URL=redis://redis:6379/1
       - ALLOWED_HOSTS=localhost,127.0.0.1
+      - DOCKBAY_LOG_FILE=/app/logs/dockbay.log
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
       - HARBOR_URL=http://proxy:8080
       - HARBOR_PUBLIC_HOST=localhost:8080
       - HARBOR_USER=${HARBOR_USER:-admin}
@@ -50,6 +53,40 @@ services:
   redis:
     image: redis:7-alpine
 
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.0.0
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms256m -Xmx256m
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  log-shipper:
+    build: .
+    command: ["python", "manage.py", "ship_logs"]
+    restart: unless-stopped
+    volumes:
+      - logs_volume:/app/logs
+    environment:
+      - POSTGRES_DB=dockbay
+      - POSTGRES_USER=dockbay
+      - POSTGRES_PASSWORD=dockbay
+      - POSTGRES_HOST=db
+      - POSTGRES_PORT=5432
+      - DOCKBAY_LOG_FILE=/app/logs/dockbay.log
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      web:
+        condition: service_started
+
   nginx:
     image: nginx:alpine
     ports:
@@ -63,3 +100,5 @@ services:
 volumes:
   postgres_data:
   static_volume:
+  logs_volume:
+  elasticsearch_data:

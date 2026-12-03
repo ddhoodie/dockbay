@@ -153,6 +153,10 @@ class SuperadminAccessTests(HarborTestCase):
         self._change_password()
 
         self.assertEqual(self.harbor.users[SUPERADMIN_USERNAME], "new-super-pass-1")
+        self.assertEqual(
+            self.harbor.projects["library"]["members"][SUPERADMIN_USERNAME],
+            1,
+        )
 
     def test_harbor_outage_does_not_lock_the_superadmin_out(self):
         self.harbor.down = True
@@ -172,3 +176,4 @@ class SuperadminAccessTests(HarborTestCase):
         )
 
         self.assertEqual(self.harbor.users["ana"], "ana-admin-pass-1")
+        self.assertEqual(self.harbor.projects["library"]["members"]["ana"], 1)

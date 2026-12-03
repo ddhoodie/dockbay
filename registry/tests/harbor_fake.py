@@ -2,9 +2,10 @@
 
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.test import TestCase
 
-from registry import harbor
+from registry import catalog, harbor
 
 PATCHED = (
     "get_project",
@@ -48,7 +49,7 @@ class FakeHarbor:
         return self.repositories[(project, name)]
 
     # test helpers
-    def push(self, project, name, tag="latest", description="", digest=None):
+    def push(self, project, name, tag="latest", description="", digest=None, push_time="2026-12-02T20:00:00Z"):
         repository = self.repositories.setdefault(
             (project, name),
             {"description": description, "pulls": 0, "artifacts": []},
@@ -60,10 +61,11 @@ class FakeHarbor:
                 "size": 1024,
                 "os": "linux",
                 "architecture": "amd64",
-                "push_time": "2026-12-02T20:00:00Z",
+                "push_time": push_time,
                 "tags": [tag] if tag else [],
             }
         )
+        catalog.invalidate_cache()
 
     # API
     def get_project(self, name):
@@ -86,6 +88,7 @@ class FakeHarbor:
 
     def set_project_public(self, name, public):
         self._project(name)["public"] = public
+        catalog.invalidate_cache()
 
     def delete_project(self, name):
         self._project(name)
@@ -93,6 +96,7 @@ class FakeHarbor:
             key: value for key, value in self.repositories.items() if key[0] != name
         }
         del self.projects[name]
+        catalog.invalidate_cache()
 
     def add_project_member(self, project, username, role_id=harbor.ROLE_DEVELOPER):
         members = self._project(project)["members"]
@@ -100,11 +104,15 @@ class FakeHarbor:
             raise harbor.HarborConflict("member exists")
         members[username] = role_id
 
-    def provision_user(self, username, email, password):
+    def provision_user(self, username, email, password, is_admin=False):
         self._check()
         self.users[username] = password
         self.projects.setdefault(username, {"public": False, "members": {}})
         self.projects[username]["members"][username] = harbor.ROLE_PROJECT_ADMIN
+        if is_admin:
+            self.projects[harbor.OFFICIAL_PROJECT]["members"][username] = (
+                harbor.ROLE_PROJECT_ADMIN
+            )
 
     def list_repositories(self, project):
         self._project(project)
@@ -134,6 +142,7 @@ class FakeHarbor:
     def delete_repository(self, project, name):
         self._repository(project, name)
         del self.repositories[(project, name)]
+        catalog.invalidate_cache()
 
     def list_artifacts(self, project, name):
         return [dict(artifact) for artifact in self._repository(project, name)["artifacts"]]
@@ -149,6 +158,7 @@ class FakeHarbor:
 class HarborTestCase(TestCase):
     def setUp(self):
         super().setUp()
+        cache.clear()
         self.harbor = FakeHarbor()
         patcher = patch.multiple(
             "registry.harbor",

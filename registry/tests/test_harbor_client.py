@@ -96,6 +96,20 @@ class HarborClientTests(SimpleTestCase):
         )
         self.assertEqual(call.call_args_list[0].kwargs["body"]["email"], "ana@dockbay.local")
 
+    def test_provision_admin_also_grants_library_project_admin(self):
+        with patch("registry.harbor._call") as call:
+            harbor.provision_user("ana", "", "Secret123", is_admin=True)
+        methods = [(c.args[0], c.args[1]) for c in call.call_args_list]
+        self.assertEqual(
+            methods,
+            [
+                ("POST", "/users"),
+                ("POST", "/projects"),
+                ("POST", "/projects/ana/members"),
+                ("POST", "/projects/library/members"),
+            ],
+        )
+
     def test_provision_user_updates_password_of_existing_user(self):
         def fake_call(method, path, query=None, body=None):
             if (method, path) == ("POST", "/users"):

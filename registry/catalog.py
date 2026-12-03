@@ -6,6 +6,7 @@ request; Dockbay only adds its own users, organizations and stars on top.
 
 from dataclasses import dataclass
 
+from django.core.cache import cache
 from django.urls import reverse
 
 from registry import harbor
@@ -14,6 +15,8 @@ from registry.roles import is_administrator
 
 OWNER = "owner"
 MEMBER = "member"
+CACHE_TIMEOUT = 30
+CACHE_VERSION_KEY = "harbor:catalog:version"
 
 BADGE_FILTERS = {
     "official": "Docker Official Image",
@@ -33,8 +36,14 @@ class RepositoryInfo:
     badges: tuple = ()
 
     @property
-    def full_name(self):
+    def harbor_name(self):
         return f"{self.project}/{self.name}"
+
+    @property
+    def full_name(self):
+        if self.project == harbor.OFFICIAL_PROJECT:
+            return self.name
+        return self.harbor_name
 
     @property
     def visibility(self):
@@ -94,6 +103,16 @@ def _info(repository, public, profile):
     )
 
 
+def _cache_key(suffix):
+    version = cache.get(CACHE_VERSION_KEY, 1)
+    return f"harbor:v{version}:{suffix}"
+
+
+def invalidate_cache():
+    version = cache.get(CACHE_VERSION_KEY, 1)
+    cache.set(CACHE_VERSION_KEY, version + 1, None)
+
+
 def get_repository(project, name):
     """Return the repository, or raise HarborNotFound."""
     public = harbor.get_project(project)["public"]
@@ -102,40 +121,65 @@ def get_repository(project, name):
     return _info(repository, public, profile)
 
 
+def repository_artifacts(project, name):
+    """Cached list of artifacts for one repository."""
+    key = _cache_key(f"artifacts:{project}:{name}")
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    artifacts = harbor.list_artifacts(project, name)
+    cache.set(key, artifacts, CACHE_TIMEOUT)
+    return artifacts
+
+
 def namespace_repositories(project):
     """Repositories of one project, or [] when the project does not exist in Harbor yet."""
+    key = _cache_key(f"ns:{project}")
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     try:
         public = harbor.get_project(project)["public"]
     except harbor.HarborNotFound:
         return []
     profile = User.objects.filter(username=project).first()
-    return [_info(item, public, profile) for item in harbor.list_repositories(project)]
+    repositories = [_info(item, public, profile) for item in harbor.list_repositories(project)]
+    cache.set(key, repositories, CACHE_TIMEOUT)
+    return repositories
 
 
-def public_repositories(query, badge=""):
+def _all_public_repositories():
+    key = _cache_key("public_repos")
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     projects = harbor.list_projects(public_only=True)
     profiles = {
         user.username: user
         for user in User.objects.filter(username__in=[project["name"] for project in projects])
     }
-    query = query.strip().lower()
-    found = []
+    repositories = []
     for project in projects:
         profile = profiles.get(project["name"])
-        if badge == "official" and project["name"] != harbor.OFFICIAL_PROJECT:
-            continue
-        if badge == "verified" and not (profile and profile.verified_publisher):
-            continue
-        if badge == "sponsored" and not (profile and profile.sponsored_oss):
-            continue
         for item in harbor.list_repositories(project["name"]):
-            info = _info(item, True, profile)
-            if query and not any(
-                query in text.lower()
-                for text in (info.name, info.project, info.description)
-            ):
-                continue
-            found.append(info)
+            repositories.append(_info(item, True, profile))
+    cache.set(key, repositories, CACHE_TIMEOUT)
+    return repositories
+
+
+def public_repositories(query, badge=""):
+    query = query.strip().lower()
+    badge_label = BADGE_FILTERS.get(badge, "")
+    found = []
+    for info in _all_public_repositories():
+        if badge_label and badge_label not in info.badges:
+            continue
+        if query and not any(
+            query in text.lower()
+            for text in (info.name, info.project, info.description)
+        ):
+            continue
+        found.append(info)
 
     def relevance(info):
         if info.name.lower() == query:

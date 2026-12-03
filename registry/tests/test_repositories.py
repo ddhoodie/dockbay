@@ -3,7 +3,7 @@ from unittest.mock import patch
 from django.test import override_settings
 
 from registry import harbor
-from registry.models import Organization, User
+from registry.models import Organization, Star, User
 from registry.tests.harbor_fake import HarborTestCase
 
 
@@ -51,7 +51,12 @@ class RepositoryListTests(RepositoryTestCase):
     def test_administrators_see_official_repositories(self):
         self.harbor.push("library", "alpine")
         self.client.force_login(self.admin)
-        self.assertContains(self.client.get("/repositories/"), "library/alpine")
+        response = self.client.get("/repositories/")
+        self.assertContains(response, ">alpine</a>")
+        self.assertNotContains(response, ">library/alpine</a>")
+        detail = self.client.get("/repositories/library/alpine/")
+        self.assertContains(detail, "<h1>alpine</h1>")
+        self.assertContains(detail, "docker pull localhost:8080/library/alpine:latest")
 
     def test_requires_login(self):
         self.assertEqual(self.client.get("/repositories/").status_code, 302)
@@ -90,6 +95,21 @@ class RepositoryDetailTests(RepositoryTestCase):
         response = self.client.get("/repositories/ana/api/")
         self.assertContains(response, "/repositories/ana/api/settings/")
         self.assertContains(response, "/repositories/ana/api/tags/latest/delete/")
+
+    def test_filters_and_sorts_tags(self):
+        self.harbor.push("ana", "api", tag="v2", push_time="2026-12-01T10:00:00Z")
+        self.harbor.push("ana", "api", tag="v1", push_time="2026-12-03T10:00:00Z")
+        self.harbor.push("ana", "api", tag="beta", push_time="2026-12-02T10:00:00Z")
+        self.client.force_login(self.ana)
+
+        by_name = self.client.get("/repositories/ana/api/", {"sort": "name"})
+        self.assertEqual([t["name"] for t in by_name.context["tags"]], ["beta", "v1", "v2"])
+
+        by_newest = self.client.get("/repositories/ana/api/", {"sort": "created"})
+        self.assertEqual([t["name"] for t in by_newest.context["tags"]], ["v1", "beta", "v2"])
+
+        filtered = self.client.get("/repositories/ana/api/", {"name": "v"})
+        self.assertEqual([t["name"] for t in filtered.context["tags"]], ["v1", "v2"])
 
 
 class RepositorySettingsTests(RepositoryTestCase):
@@ -130,11 +150,13 @@ class RepositoryDeleteTests(RepositoryTestCase):
         self.harbor.push("ana", "api")
 
     def test_owner_deletes_repository_in_harbor(self):
+        Star.objects.create(user=self.milan, repository="ana/api")
         self.client.force_login(self.ana)
         self.assertEqual(self.client.get("/repositories/ana/api/delete/").status_code, 200)
         response = self.client.post("/repositories/ana/api/delete/")
         self.assertRedirects(response, "/repositories/")
         self.assertNotIn(("ana", "api"), self.harbor.repositories)
+        self.assertFalse(Star.objects.filter(repository="ana/api").exists())
 
     def test_other_users_cannot_delete(self):
         self.harbor.set_project_public("ana", True)
@@ -191,11 +213,25 @@ class RepositoryCreateTests(RepositoryTestCase):
         self.assertContains(response, '<option value="ana"')
         self.assertContains(response, f'<option value="{organization.name}"')
         self.assertNotContains(response, '<option value="library"')
+        self.assertContains(response, "Organizations")
         self.assertNotContains(response, "docker push")
 
         self.client.force_login(self.admin)
         admin_response = self.client.get("/repositories/")
         self.assertContains(admin_response, '<option value="library"')
+        self.assertNotContains(admin_response, '<option value="admin"')
+        self.assertNotContains(admin_response, "Organizations")
+
+    def test_administrator_cannot_create_personal_repository(self):
+        self.client.force_login(self.admin)
+
+        response = self.client.post(
+            "/repositories/new/",
+            {"project": "admin", "name": "api", "description": "", "tag": "latest"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(("admin", "api"), self.harbor.repositories)
 
     def test_user_creates_personal_repository_via_form(self):
         self.client.force_login(self.ana)

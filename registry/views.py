@@ -14,7 +14,7 @@ from registry.forms import (
 )
 from registry.health import health_status
 from registry.logs import LogSearchUnavailable, search_logs
-from registry import harbor
+from registry import catalog, harbor
 from registry.models import Star, User
 from registry.roles import is_administrator
 from registry.search import search_ordinary_users
@@ -88,6 +88,7 @@ def change_password(request):
                         user.username,
                         user.email,
                         form.cleaned_data["new_password1"],
+                        is_admin=is_administrator(user),
                     )
                 except harbor.HarborError:
                     # Administrators do not push images, so a Harbor outage must not
@@ -130,6 +131,7 @@ def user_badges(request):
     assigned = False
     if request.method == "POST" and form.is_valid():
         form.save()
+        catalog.invalidate_cache()
         form = BadgeAssignmentForm()
         assigned = True
     return render(
@@ -174,10 +176,11 @@ def _create_user(form, **extra):
     """Create the Dockbay user and the matching Harbor user, or neither."""
     username = form.cleaned_data["username"]
     password = form.cleaned_data["password"]
+    is_admin = bool(extra.get("is_staff") or extra.get("is_superuser"))
     try:
         with transaction.atomic():
             User.objects.create_user(username=username, password=password, **extra)
-            harbor.provision_user(username, "", password)
+            harbor.provision_user(username, "", password, is_admin=is_admin)
     except harbor.HarborError as error:
         form.add_error(None, f"Harbor error: {error}")
         return False
@@ -185,7 +188,7 @@ def _create_user(form, **extra):
 
 
 def _public_stars(subject):
-    """Starred repositories that are still public in Harbor."""
+    """Starred repositories that still exist and are public in Harbor."""
     public = {}
     stars = []
     for star in Star.objects.filter(user=subject):
@@ -195,6 +198,12 @@ def _public_stars(subject):
                 public[project] = harbor.get_project(project)["public"]
             except harbor.HarborError:
                 public[project] = False
-        if public[project]:
-            stars.append({"full_name": star.repository, "project": project, "name": name})
+        if not public[project]:
+            continue
+        try:
+            harbor.get_repository(project, name)
+        except harbor.HarborError:
+            continue
+        display_name = name if project == harbor.OFFICIAL_PROJECT else star.repository
+        stars.append({"full_name": display_name, "project": project, "name": name})
     return stars
