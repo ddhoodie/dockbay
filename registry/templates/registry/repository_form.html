@@ -1,9 +1,10 @@
 {% extends "registry/base.html" %}
 
-{% block title %}{% if official %}New official repository{% else %}New repository{% endif %}{% endblock %}
+{% block title %}{{ heading }}{% endblock %}
 
 {% block content %}
-  <h1>{% if official %}New official repository{% else %}New repository{% endif %}</h1>
+  <h1>{{ heading }}</h1>
+  {% if not form.project %}<p>Namespace: <code>{{ project }}</code></p>{% endif %}
   <form method="post">
     {% csrf_token %}
     {{ form.as_p }}

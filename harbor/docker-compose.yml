@@ -1,4 +1,15 @@
 services:
+  prepare:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: harbor-prepare
+    profiles: ["setup"]
+    restart: "no"
+    volumes:
+      - ./data:/data
+    networks:
+      - harbor
   log:
     image: goharbor/harbor-log:v2.16.0
     container_name: harbor-log
@@ -40,6 +51,8 @@ services:
       - type: bind
         source: ./data/secret/registry/root.crt
         target: /etc/registry/root.crt
+        bind:
+          create_host_path: false
       - type: bind
         source: ./common/config/shared/trust-certificates
         target: /harbor_cust_cert
@@ -128,9 +141,13 @@ services:
       - type: bind
         source: ./data/secret/core/private_key.pem
         target: /etc/core/private_key.pem
+        bind:
+          create_host_path: false
       - type: bind
         source: ./data/secret/keys/secretkey
         target: /etc/core/key
+        bind:
+          create_host_path: false
       - type: bind
         source: ./common/config/shared/trust-certificates
         target: /harbor_cust_cert

@@ -1,14 +1,16 @@
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 
+from registry import catalog, harbor
 from registry.forms import (
     OrganizationCreateForm,
     OrganizationMemberForm,
     OrganizationSettingsForm,
 )
-from registry.models import Organization
+from registry.models import Organization, Star
 
 
 @login_required
@@ -31,8 +33,20 @@ def organization_create(request):
         request.FILES or None,
     )
     if request.method == "POST" and form.is_valid():
-        organization = form.save()
-        return redirect("organization_detail", name=organization.name)
+        try:
+            with transaction.atomic():
+                organization = form.save()
+                harbor.create_project(organization.name, form.cleaned_data["public"])
+                harbor.add_project_member(
+                    organization.name,
+                    request.user.username,
+                    harbor.ROLE_PROJECT_ADMIN,
+                )
+        except harbor.HarborError as error:
+            form.add_error(None, f"Harbor error: {error}")
+        else:
+            catalog.invalidate_cache()
+            return redirect("organization_detail", name=organization.name)
     return render(
         request,
         "registry/organization_form.html",
@@ -53,14 +67,25 @@ def organization_detail(request, name):
 @login_required
 def organization_settings(request, name):
     organization = _owned_organization(request, name)
+    try:
+        public = harbor.get_project(organization.name)["public"]
+    except harbor.HarborError:
+        public = False
     form = OrganizationSettingsForm(
         request.POST or None,
         request.FILES or None,
         instance=organization,
+        initial={"public": public},
     )
     if request.method == "POST" and form.is_valid():
-        form.save()
-        return redirect("organization_detail", name=organization.name)
+        try:
+            harbor.set_project_public(organization.name, form.cleaned_data["public"])
+        except harbor.HarborError as error:
+            form.add_error(None, f"Harbor error: {error}")
+        else:
+            form.save()
+            catalog.invalidate_cache()
+            return redirect("organization_detail", name=organization.name)
     return render(
         request,
         "registry/organization_form.html",
@@ -81,8 +106,17 @@ def organization_members(request, name):
 
     form = OrganizationMemberForm(organization, request.POST or None) if is_owner else None
     if request.method == "POST" and form.is_valid():
-        form.save()
-        return redirect("organization_members", name=organization.name)
+        try:
+            with transaction.atomic():
+                user = form.save()
+                try:
+                    harbor.add_project_member(organization.name, user.username)
+                except harbor.HarborConflict:
+                    pass
+        except harbor.HarborError as error:
+            form.add_error(None, f"Harbor error: {error}")
+        else:
+            return redirect("organization_members", name=organization.name)
 
     query = request.GET.get("q", "").strip()
     candidates = form.fields["user"].queryset if form else organization.members.none()
@@ -105,13 +139,25 @@ def organization_members(request, name):
 @login_required
 def organization_deactivate(request, name):
     organization = _owned_organization(request, name)
+    error = ""
     if request.method == "POST":
-        organization.delete()
-        return redirect("organization_list")
+        try:
+            with transaction.atomic():
+                organization.delete()
+                Star.objects.filter(repository__startswith=f"{name}/").delete()
+                try:
+                    harbor.delete_project(name)
+                except harbor.HarborNotFound:
+                    pass
+        except harbor.HarborError as exc:
+            error = f"Harbor error: {exc}"
+        else:
+            catalog.invalidate_cache()
+            return redirect("organization_list")
     return render(
         request,
         "registry/organization_deactivate.html",
-        {"organization": organization},
+        {"organization": organization, "error": error},
     )
 
 

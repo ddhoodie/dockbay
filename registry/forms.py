@@ -6,8 +6,15 @@ from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 
 from registry.logs import LogQueryError, build_elasticsearch_query
-from registry.models import Organization, Repository, Tag, Team, TeamRepositoryPermission
+from registry.models import Organization
 from registry.search import search_ordinary_users
+
+
+PROJECT_NAME_VALIDATOR = RegexValidator(
+    r"^[a-z0-9]+(?:[._-][a-z0-9]+)*$",
+    "Use lowercase letters, digits, and . _ - (the name is also your Harbor project).",
+)
+RESERVED_NAMES = {"library"}
 
 
 class UsernamePasswordForm(forms.Form):
@@ -17,7 +24,12 @@ class UsernamePasswordForm(forms.Form):
     def clean_username(self):
         username = self.cleaned_data["username"]
         UnicodeUsernameValidator()(username)
-        if get_user_model().objects.filter(username=username).exists():
+        PROJECT_NAME_VALIDATOR(username)
+        if (
+            username in RESERVED_NAMES
+            or get_user_model().objects.filter(username=username).exists()
+            or Organization.objects.filter(name=username).exists()
+        ):
             raise ValidationError("That username is taken.")
         return username
 
@@ -96,6 +108,8 @@ class RegisterForm(UsernamePasswordForm):
 
 
 class OrganizationCreateForm(forms.ModelForm):
+    public = forms.BooleanField(required=False, label="Public")
+
     class Meta:
         model = Organization
         fields = ["name", "description", "image"]
@@ -109,6 +123,12 @@ class OrganizationCreateForm(forms.ModelForm):
         self.owner = owner
         super().__init__(*args, **kwargs)
 
+    def clean_name(self):
+        name = self.cleaned_data["name"]
+        if name in RESERVED_NAMES or get_user_model().objects.filter(username=name).exists():
+            raise ValidationError("That name is taken.")
+        return name
+
     def save(self, commit=True):
         organization = super().save(commit=False)
         organization.owner = self.owner
@@ -118,6 +138,8 @@ class OrganizationCreateForm(forms.ModelForm):
 
 
 class OrganizationSettingsForm(forms.ModelForm):
+    public = forms.BooleanField(required=False, label="Public")
+
     class Meta:
         model = Organization
         fields = ["description", "image"]
@@ -140,200 +162,47 @@ class OrganizationMemberForm(forms.Form):
         return user
 
 
-class TeamForm(forms.ModelForm):
-    class Meta:
-        model = Team
-        fields = ["name", "description"]
-        labels = {"name": "Name", "description": "Description"}
+class RepositoryCreateForm(forms.Form):
+    project = forms.ChoiceField(label="Project / Organization", required=False)
+    name = forms.CharField(
+        max_length=255,
+        label="Name",
+        validators=[
+            RegexValidator(
+                r"^[a-z0-9]+(?:[._-][a-z0-9]+)*$",
+                "Use lowercase letters, digits, and . _ -",
+            )
+        ],
+    )
+    description = forms.CharField(max_length=1024, required=False, label="Description")
+    tag = forms.CharField(
+        max_length=128,
+        initial="latest",
+        label="Initial tag",
+        validators=[
+            RegexValidator(
+                r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
+                "Use letters, digits, and . _ -, starting with a letter, digit, or _.",
+            )
+        ],
+    )
+    public = forms.BooleanField(
+        required=False,
+        label="Public (applies to every repository of this namespace)",
+    )
 
-    def __init__(self, organization, *args, **kwargs):
-        self.organization = organization
+    def __init__(self, *args, projects=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.instance.organization = organization
-
-    def clean_name(self):
-        name = self.cleaned_data["name"]
-        teams = Team.objects.filter(organization=self.organization, name=name)
-        if self.instance.pk:
-            teams = teams.exclude(pk=self.instance.pk)
-        if teams.exists():
-            raise ValidationError("This organization already has a team with this name.")
-        return name
+        if projects is not None:
+            self.fields["project"].choices = [(name, name) for name in projects]
+            self.fields["project"].required = True
+        else:
+            self.fields.pop("project")
 
 
-class TeamMemberForm(forms.Form):
-    user = forms.ModelChoiceField(queryset=get_user_model().objects.none())
-
-    def __init__(self, team, *args, **kwargs):
-        self.team = team
-        super().__init__(*args, **kwargs)
-        self.fields["user"].queryset = team.organization.members.filter(
-            is_active=True,
-            is_staff=False,
-            is_superuser=False,
-        ).exclude(teams=team).order_by("username")
-
-    def save(self):
-        user = self.cleaned_data["user"]
-        self.team.members.add(user)
-        return user
-
-
-class TeamRepositoryPermissionForm(forms.ModelForm):
-    class Meta:
-        model = TeamRepositoryPermission
-        fields = ["repository", "access"]
-        labels = {"repository": "Repository", "access": "Access"}
-
-    def __init__(self, team, *args, **kwargs):
-        self.team = team
-        super().__init__(*args, **kwargs)
-        self.fields["repository"].queryset = Repository.objects.filter(
-            organization=team.organization,
-        )
-
-    def save(self):
-        permission, _created = TeamRepositoryPermission.objects.update_or_create(
-            team=self.team,
-            repository=self.cleaned_data["repository"],
-            defaults={"access": self.cleaned_data["access"]},
-        )
-        return permission
-
-
-class RepositoryCreateForm(forms.ModelForm):
-    class Meta:
-        model = Repository
-        fields = ["name", "description", "visibility"]
-        labels = {
-            "name": "Name",
-            "description": "Description",
-            "visibility": "Visibility",
-        }
-
-    def __init__(self, owner, *args, **kwargs):
-        self.owner = owner
-        super().__init__(*args, **kwargs)
-        self.instance.owner = owner
-
-    def clean_name(self):
-        name = self.cleaned_data["name"]
-        if Repository.objects.filter(owner=self.owner, name=name).exists():
-            raise ValidationError("You already have a repository with this name.")
-        return name
-
-    def save(self, commit=True):
-        repository = super().save(commit=False)
-        repository.owner = self.owner
-        if commit:
-            repository.save()
-        return repository
-
-
-class OrganizationRepositoryCreateForm(forms.ModelForm):
-    class Meta:
-        model = Repository
-        fields = ["name", "description", "visibility"]
-        labels = {
-            "name": "Name",
-            "description": "Description",
-            "visibility": "Visibility",
-        }
-
-    def __init__(self, organization, *args, **kwargs):
-        self.organization = organization
-        super().__init__(*args, **kwargs)
-        self.instance.organization = organization
-
-    def clean_name(self):
-        name = self.cleaned_data["name"]
-        if Repository.objects.filter(organization=self.organization, name=name).exists():
-            raise ValidationError("This organization already has a repository with this name.")
-        return name
-
-    def save(self, commit=True):
-        repository = super().save(commit=False)
-        repository.organization = self.organization
-        if commit:
-            repository.save()
-        return repository
-
-
-class OfficialRepositoryCreateForm(forms.ModelForm):
-    class Meta:
-        model = Repository
-        fields = ["name", "description", "visibility"]
-        labels = {
-            "name": "Name",
-            "description": "Description",
-            "visibility": "Visibility",
-        }
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.instance.official = True
-
-    def clean_name(self):
-        name = self.cleaned_data["name"]
-        if Repository.objects.filter(official=True, name=name).exists():
-            raise ValidationError("An official repository with this name already exists.")
-        return name
-
-    def save(self, commit=True):
-        repository = super().save(commit=False)
-        repository.official = True
-        repository.owner = None
-        repository.organization = None
-        if commit:
-            repository.save()
-        return repository
-
-
-class RepositorySettingsForm(forms.ModelForm):
-    class Meta:
-        model = Repository
-        fields = ["description", "visibility"]
-        labels = {
-            "description": "Description",
-            "visibility": "Visibility",
-        }
-
-
-class TagPushForm(forms.Form):
-    image_name = forms.CharField(max_length=406, label="Image name")
-    author = forms.CharField(max_length=150, label="Author")
-    tag = forms.CharField(max_length=128, label="Tag")
-
-    def __init__(self, repository, *args, **kwargs):
-        self.repository = repository
-        super().__init__(*args, **kwargs)
-        self.fields["image_name"].initial = repository.full_name
-
-    def clean_image_name(self):
-        image_name = self.cleaned_data["image_name"].strip()
-        if image_name != self.repository.full_name:
-            raise ValidationError("That image name does not match this repository.")
-        return image_name
-
-    def clean_author(self):
-        author = self.cleaned_data["author"].strip()
-        if not author:
-            raise ValidationError("Enter an author.")
-        return author
-
-    def clean_tag(self):
-        name = self.cleaned_data["tag"].strip()
-        RegexValidator(
-            r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
-            "Use letters, digits, and . _ -, starting with a letter, digit, or _.",
-        )(name)
-        if Tag.objects.filter(repository=self.repository, name=name).exists():
-            raise ValidationError("This repository already has this tag.")
-        return name
-
-    def save(self):
-        return Tag.objects.create(
-            repository=self.repository,
-            name=self.cleaned_data["tag"],
-            author=self.cleaned_data["author"],
-        )
+class RepositorySettingsForm(forms.Form):
+    description = forms.CharField(max_length=1024, required=False, label="Description")
+    public = forms.BooleanField(
+        required=False,
+        label="Public (applies to every repository of this namespace)",
+    )

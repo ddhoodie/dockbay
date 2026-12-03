@@ -1,4 +1,5 @@
 from django.contrib.auth import login, update_session_auth_hash
+from django.db import transaction
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import AuthenticationForm, PasswordChangeForm
 from django.http import HttpResponse, HttpResponseForbidden
@@ -13,7 +14,8 @@ from registry.forms import (
 )
 from registry.health import health_status
 from registry.logs import LogSearchUnavailable, search_logs
-from registry.models import Repository, User
+from registry import catalog, harbor
+from registry.models import Star, User
 from registry.roles import is_administrator
 from registry.search import search_ordinary_users
 
@@ -29,9 +31,7 @@ def home(request):
 @login_required
 def profile(request, username):
     subject = get_object_or_404(User, username=username)
-    starred_repositories = subject.starred_repositories.filter(
-        visibility=Repository.Visibility.PUBLIC
-    ).select_related("owner", "organization")
+    starred_repositories = _public_stars(subject)
     if request.method == "POST" and request.user != subject:
         return HttpResponseForbidden("You can edit only your own profile.")
 
@@ -57,11 +57,8 @@ def register(request):
 
     form = RegisterForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
-        User.objects.create_user(
-            username=form.cleaned_data["username"],
-            password=form.cleaned_data["password"],
-        )
-        return redirect("login")
+        if _create_user(form):
+            return redirect("login")
     return render(request, "registry/register.html", {"form": form})
 
 
@@ -81,11 +78,28 @@ def login_view(request):
 def change_password(request):
     form = PasswordChangeForm(request.user, data=request.POST or None)
     if request.method == "POST" and form.is_valid():
-        user = form.save()
-        user.must_change_password = False
-        user.save(update_fields=["must_change_password"])
-        update_session_auth_hash(request, user)
-        return redirect("home")
+        try:
+            with transaction.atomic():
+                user = form.save()
+                user.must_change_password = False
+                user.save(update_fields=["must_change_password"])
+                try:
+                    harbor.provision_user(
+                        user.username,
+                        user.email,
+                        form.cleaned_data["new_password1"],
+                        is_admin=is_administrator(user),
+                    )
+                except harbor.HarborError:
+                    # Administrators do not push images, so a Harbor outage must not
+                    # lock them out of the forced first-login password change.
+                    if not is_administrator(user):
+                        raise
+        except harbor.HarborError as error:
+            form.add_error(None, f"Harbor error: {error}")
+        else:
+            update_session_auth_hash(request, user)
+            return redirect("home")
     return render(request, "registry/change_password.html", {"form": form})
 
 
@@ -97,13 +111,9 @@ def create_administrator(request):
     form = CreateAdministratorForm(request.POST or None)
     created = False
     if request.method == "POST" and form.is_valid():
-        User.objects.create_user(
-            username=form.cleaned_data["username"],
-            password=form.cleaned_data["password"],
-            is_staff=True,
-        )
-        created = True
-        form = CreateAdministratorForm()
+        if _create_user(form, is_staff=True):
+            created = True
+            form = CreateAdministratorForm()
     return render(
         request,
         "registry/create_administrator.html",
@@ -121,6 +131,7 @@ def user_badges(request):
     assigned = False
     if request.method == "POST" and form.is_valid():
         form.save()
+        catalog.invalidate_cache()
         form = BadgeAssignmentForm()
         assigned = True
     return render(
@@ -159,3 +170,40 @@ def _after_login(user):
     if user.must_change_password:
         return "change_password"
     return "home"
+
+
+def _create_user(form, **extra):
+    """Create the Dockbay user and the matching Harbor user, or neither."""
+    username = form.cleaned_data["username"]
+    password = form.cleaned_data["password"]
+    is_admin = bool(extra.get("is_staff") or extra.get("is_superuser"))
+    try:
+        with transaction.atomic():
+            User.objects.create_user(username=username, password=password, **extra)
+            harbor.provision_user(username, "", password, is_admin=is_admin)
+    except harbor.HarborError as error:
+        form.add_error(None, f"Harbor error: {error}")
+        return False
+    return True
+
+
+def _public_stars(subject):
+    """Starred repositories that still exist and are public in Harbor."""
+    public = {}
+    stars = []
+    for star in Star.objects.filter(user=subject):
+        project, _, name = star.repository.partition("/")
+        if project not in public:
+            try:
+                public[project] = harbor.get_project(project)["public"]
+            except harbor.HarborError:
+                public[project] = False
+        if not public[project]:
+            continue
+        try:
+            harbor.get_repository(project, name)
+        except harbor.HarborError:
+            continue
+        display_name = name if project == harbor.OFFICIAL_PROJECT else star.repository
+        stars.append({"full_name": display_name, "project": project, "name": name})
+    return stars

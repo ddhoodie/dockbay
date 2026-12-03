@@ -1,7 +1,8 @@
 from django.test import TestCase
 
 from registry.forms import BadgeAssignmentForm
-from registry.models import Repository, User
+from registry.models import User
+from registry.tests.harbor_fake import HarborTestCase
 from registry.search import search_ordinary_users
 
 
@@ -48,8 +49,9 @@ class BadgeAssignmentFormTests(TestCase):
             self.assertIn("user", form.errors)
 
 
-class UserBadgePageTests(TestCase):
+class UserBadgePageTests(HarborTestCase):
     def setUp(self):
+        super().setUp()
         self.administrator = User.objects.create_user(
             username="ana",
             password="ana-admin-pass-1",
@@ -60,18 +62,11 @@ class UserBadgePageTests(TestCase):
             username="superadmin",
             password="super-pass-1",
         )
-        self.public = Repository.objects.create(
-            owner=self.user,
-            name="api",
-            description="A public image.",
-            visibility=Repository.Visibility.PUBLIC,
-        )
-        self.private = Repository.objects.create(
-            owner=self.user,
-            name="secret",
-            description="A private image.",
-            visibility=Repository.Visibility.PRIVATE,
-        )
+        self.harbor.provision_user("milan", "", "x")
+        self.harbor.push("milan", "api", description="A public image.")
+        self.harbor.set_project_public("milan", True)
+        self.harbor.provision_user("hidden", "", "x")
+        self.harbor.push("hidden", "secret", description="A private image.")
 
     def test_administrator_searches_only_ordinary_users(self):
         self.client.login(username="ana", password="ana-admin-pass-1")
@@ -107,11 +102,11 @@ class UserBadgePageTests(TestCase):
         explore = self.client.get("/explore/", {"badge": "verified"})
         self.assertContains(explore, "milan/api")
         self.assertContains(explore, "Verified Publisher")
-        self.assertNotContains(explore, "milan/secret")
+        self.assertNotContains(explore, "hidden/secret")
 
         detail = self.client.get("/repositories/milan/api/")
         self.assertContains(detail, "Verified Publisher")
-        self.assertEqual(self.client.get("/repositories/milan/secret/").status_code, 404)
+        self.assertEqual(self.client.get("/repositories/hidden/secret/").status_code, 404)
 
     def test_ordinary_user_cannot_access_or_submit_assignment(self):
         self.client.login(username="milan", password="milan-pass-1")

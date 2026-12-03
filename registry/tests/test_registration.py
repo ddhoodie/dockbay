@@ -1,7 +1,8 @@
 from django.test import TestCase
 
 from registry.forms import RegisterForm
-from registry.models import User
+from registry.models import Organization, User
+from registry.tests.harbor_fake import HarborTestCase
 
 
 def _registration(username="milan", password="milan-pass-1", confirmation=None):
@@ -34,7 +35,7 @@ class RegisterFormTests(TestCase):
         self.assertIn("password_confirmation", form.errors)
 
 
-class RegistrationTests(TestCase):
+class RegistrationTests(HarborTestCase):
     def test_anonymous_visitor_becomes_an_ordinary_user(self):
         response = self.client.post("/register/", _registration())
 
@@ -44,6 +45,32 @@ class RegistrationTests(TestCase):
         self.assertFalse(user.is_superuser)
         self.assertFalse(user.must_change_password)
         self.assertTrue(user.check_password("milan-pass-1"))
+
+    def test_registration_creates_the_harbor_user_and_personal_project(self):
+        self.client.post("/register/", _registration())
+
+        self.assertEqual(self.harbor.users["milan"], "milan-pass-1")
+        self.assertFalse(self.harbor.projects["milan"]["public"])
+        self.assertIn("milan", self.harbor.projects["milan"]["members"])
+
+    def test_harbor_failure_creates_no_account(self):
+        self.harbor.down = True
+
+        response = self.client.post("/register/", _registration())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Harbor error")
+        self.assertFalse(User.objects.filter(username="milan").exists())
+
+    def test_username_must_be_a_valid_harbor_project_name(self):
+        for username in ("Milan", "mi lan", "library"):
+            self.assertFalse(RegisterForm(data=_registration(username=username)).is_valid())
+
+    def test_username_cannot_equal_an_organization_name(self):
+        owner = User.objects.create_user(username="ana", password="ana-pass-word-1")
+        Organization.objects.create(owner=owner, name="acme", description="d")
+
+        self.assertFalse(RegisterForm(data=_registration(username="acme")).is_valid())
 
     def test_duplicate_username_does_not_create_another_account(self):
         User.objects.create_user(username="milan", password="milan-pass-1")
