@@ -18,6 +18,21 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
+def _load_env_file(path):
+    """Load KEY=value lines from `.env` without overriding real environment variables."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
+_load_env_file(BASE_DIR / ".env")
+
+
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
@@ -69,6 +84,10 @@ DOCKBAY_LOG_FILE = Path(
 DOCKBAY_LOG_CHECKPOINT = Path(f"{DOCKBAY_LOG_FILE}.checkpoint")
 ELASTICSEARCH_URL = os.environ.get("ELASTICSEARCH_URL", "http://localhost:9200")
 ELASTICSEARCH_LOG_INDEX = "dockbay-logs"
+HARBOR_URL = os.environ.get("HARBOR_URL", "http://localhost:8080")
+HARBOR_USER = os.environ.get("HARBOR_USER", "admin")
+HARBOR_PASSWORD = os.environ.get("HARBOR_PASSWORD", "Harbor12345")
+HARBOR_PUBLIC_HOST = os.environ.get("HARBOR_PUBLIC_HOST", "localhost:8080")
 
 LOGGING = {
     "version": 1,

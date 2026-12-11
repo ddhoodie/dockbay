@@ -18,7 +18,7 @@
   <h2>Starred repositories</h2>
   <ul>
     {% for repository in starred_repositories %}
-      <li><a href="{{ repository.get_absolute_url }}">{{ repository.full_name }}</a></li>
+      <li><a href="{% url 'repository_detail' repository.project repository.name %}">{{ repository.full_name }}</a></li>
     {% empty %}
       <li>No starred repositories.</li>
     {% endfor %}

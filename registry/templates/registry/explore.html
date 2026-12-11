@@ -20,6 +20,7 @@
     </p>
     <button type="submit">Search</button>
   </form>
+  {% if error %}<p>{{ error }}</p>{% endif %}
   <ul>
     {% for repository in repositories %}
       <li>

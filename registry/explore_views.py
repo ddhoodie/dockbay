@@ -1,6 +1,7 @@
 from django.shortcuts import render
 
-from registry.search import BADGE_FILTERS, search_public_repositories
+from registry import harbor
+from registry.catalog import BADGE_FILTERS, public_repositories
 
 
 def explore(request):
@@ -8,13 +9,20 @@ def explore(request):
     badge = request.GET.get("badge", "")
     if badge not in BADGE_FILTERS:
         badge = ""
+    repositories = []
+    error = ""
+    try:
+        repositories = public_repositories(query, badge)
+    except harbor.HarborError:
+        error = "Harbor is not reachable."
     return render(
         request,
         "registry/explore.html",
         {
-            "repositories": search_public_repositories(query, badge),
+            "repositories": repositories,
             "query": query.strip(),
             "badge": badge,
             "badges": BADGE_FILTERS,
+            "error": error,
         },
     )

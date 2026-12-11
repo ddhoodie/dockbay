@@ -5,6 +5,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
 from registry.bootstrap import SUPERADMIN_USERNAME, create_initial_superadmin
+from registry.tests.harbor_fake import HarborTestCase
 
 
 def _credentials(path):
@@ -47,8 +48,9 @@ class SuperadminBootstrapTests(TestCase):
         self.assertEqual(Path(self.path).read_text(encoding="utf-8"), first_write)
 
 
-class SuperadminAccessTests(TestCase):
+class SuperadminAccessTests(HarborTestCase):
     def setUp(self):
+        super().setUp()
         self.directory = tempfile.TemporaryDirectory()
         self.path = str(Path(self.directory.name) / "superadmin_password.txt")
         self.override = override_settings(SUPERADMIN_PASSWORD_FILE=self.path)
@@ -132,3 +134,46 @@ class SuperadminAccessTests(TestCase):
     def test_anonymous_visitor_is_sent_to_login(self):
         response = self.client.get("/administrators/new/")
         self.assertRedirects(response, "/login/?next=/administrators/new/")
+
+    def _change_password(self, new_password="new-super-pass-1"):
+        self.client.post(
+            "/login/",
+            {"username": SUPERADMIN_USERNAME, "password": self.password},
+        )
+        return self.client.post(
+            "/password/change/",
+            {
+                "old_password": self.password,
+                "new_password1": new_password,
+                "new_password2": new_password,
+            },
+        )
+
+    def test_password_change_creates_the_harbor_account(self):
+        self._change_password()
+
+        self.assertEqual(self.harbor.users[SUPERADMIN_USERNAME], "new-super-pass-1")
+        self.assertEqual(
+            self.harbor.projects["library"]["members"][SUPERADMIN_USERNAME],
+            1,
+        )
+
+    def test_harbor_outage_does_not_lock_the_superadmin_out(self):
+        self.harbor.down = True
+
+        response = self._change_password()
+
+        self.assertRedirects(response, "/")
+        user = get_user_model().objects.get(username=SUPERADMIN_USERNAME)
+        self.assertFalse(user.must_change_password)
+
+    def test_new_administrator_gets_a_harbor_account(self):
+        self._change_password()
+
+        self.client.post(
+            "/administrators/new/",
+            {"username": "ana", "password": "ana-admin-pass-1"},
+        )
+
+        self.assertEqual(self.harbor.users["ana"], "ana-admin-pass-1")
+        self.assertEqual(self.harbor.projects["library"]["members"]["ana"], 1)

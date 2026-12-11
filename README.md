@@ -25,7 +25,13 @@ py manage.py test
 py manage.py runserver
 ```
 
-Ceo stack, uključujući Harbor, diže se iz ovog direktorijuma:
+Pre prvog pokretanja Docker stacka potrebno je jednokratno pokrenuti `prepare` kontejner za Harbor. On generiše `harbor/data/` direktorijum (sertifikate, tajne ključeve i bazu sa odgovarajućim dozvolama) i nalazi se pod `setup` profilom, pa ga redovan `docker compose up` ne pokreće svaki put:
+
+```powershell
+docker compose --profile setup run --rm --build prepare
+```
+
+Nakon inicijalizacije (i pri svakom narednom pokretanju), ceo stack, uključujući Harbor, diže se iz ovog direktorijuma:
 
 ```powershell
 docker compose up --build
@@ -33,11 +39,34 @@ docker compose up --build
 
 Sajt ostaje na http://127.0.0.1/. Harbor je na http://127.0.0.1:8080/. Prijava u Harbor je `admin`, lozinka `Harbor12345`. Pre prvog `docker push` na taj registry, u Docker Engine JSON treba dodati `"insecure-registries": ["localhost:8080"]` i restartovati Docker Desktop.
 
-Običan nalog se pravi na http://127.0.0.1:8000/register/. Taj nalog nije administrator.
+## Harbor kao izvor istine
+
+Repozitorijumi, slike, tagovi i metapodaci (veličina, digest, OS/arhitektura, vreme push-a) se ne čuvaju u Dockbay bazi. Dockbay ih čita i menja uživo preko Harbor REST API-ja (`/api/v2.0`) sa HTTP Basic Auth admin nalogom.
+
+U `.env` fajlu u korenu projekta (vidi `.env.example`, fajl je u `.gitignore`) podešava se:
+
+```
+HARBOR_URL=http://localhost:8080
+HARBOR_USER=admin
+HARBOR_PASSWORD=Harbor12345
+HARBOR_PUBLIC_HOST=localhost:8080
+```
+
+U `docker compose` okruženju `HARBOR_URL` je `http://proxy:8080`, a `HARBOR_USER` i `HARBOR_PASSWORD` se uzimaju iz `.env` (podrazumevano `admin` / `Harbor12345`).
+
+- Registracija (`/register/`) pravi korisnika u Dockbay bazi i istog korisnika u Harboru (`POST /users`), kao i njegov lični projekat sa istim imenom (`POST /projects`, privatan) u kojem je on administrator. Isto važi za administratore koje dodaje superadmin. Lozinka se šalje i Harboru, pa isti kredencijali rade za `docker login localhost:8080`. Promena lozinke se takođe prenosi u Harbor. Ako Harbor odbije nalog (npr. slaba lozinka), registracija se poništava. Korisničko ime mora biti ispravno ime Harbor projekta (mala slova, cifre, `.` `_` `-`).
+- Organizacija se u Harboru pravi kao projekat sa istim imenom (`public` kvačica određuje vidljivost); vlasnik je administrator projekta, a članovi se dodaju kao developeri. Deaktivacija organizacije briše i Harbor projekat sa svim repozitorijumima.
+- Repozitorijum nastaje sa `docker push localhost:8080/<projekat>/<slika>:<tag>`. Brisanje repozitorijuma i taga na sajtu zove odgovarajući `DELETE` na Harboru. Opis repozitorijuma i vidljivost projekta menjaju se u podešavanjima repozitorijuma (vidljivost važi za ceo projekat).
+- Zvanični repozitorijumi su oni iz Harbor projekta `library`; menjaju ih samo administratori.
+- Explore i profil prikazuju samo repozitorijume iz javnih Harbor projekata.
+
+U Dockbay bazi ostaju samo korisnički nalozi, organizacije i članstva, značke korisnika i zvezdice (`Star`: korisnik + `projekat/repozitorijum`).
 
 Običan korisnik može da označi zvezdicom javni repozitorijum koji nije njegov i koji ne pripada organizaciji čiji je član. Stranica repozitorijuma prikazuje broj zvezdica, a označeni repozitorijumi se prikazuju na korisničkom profilu.
 
-Organizacione slike se čuvaju u lokalnom `media/` direktorijumu, koji razvojni server služi samo kada je uključen `DEBUG`.
+Običan nalog se pravi na http://127.0.0.1/register/. Taj nalog nije administrator.
+
+Slike organizacija se čuvaju u lokalnom `media/` direktorijumu, koji razvojni server služi samo kada je uključen `DEBUG`.
 
 Pri prvom `migrate` nastaje nalog `superadmin`. Lozinka je u `superadmin_password.txt` u korenu projekta. Pri prvoj prijavi mora da se promeni. Dok se ne promeni, ostale stranice su zatvorene. Posle promene, samo taj nalog može da doda drugog administratora na http://127.0.0.1:8000/administrators/new/
 

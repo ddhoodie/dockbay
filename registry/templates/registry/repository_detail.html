@@ -6,14 +6,13 @@
   <h1>{{ repository.full_name }}</h1>
   <p>{{ repository.description }}</p>
   <p>Visibility: {{ repository.visibility }}</p>
-  <p>Stars: {{ repository.star_count }}</p>
-  {% if can_star and not has_starred %}
-    <form method="post" action="{% url 'repository_star' repository.id %}">
+  <p>Pulls: {{ repository.pull_count }}</p>
+  <p>Stars: {{ star_count }}</p>
+  {% if can_star %}
+    <form method="post" action="{{ repository.get_star_url }}">
       {% csrf_token %}
-      <button type="submit">Star</button>
+      <button type="submit">{% if has_starred %}Unstar{% else %}Star{% endif %}</button>
     </form>
-  {% elif has_starred %}
-    <p>Starred</p>
   {% endif %}
   {% for badge in repository.badges %}
     <p>{{ badge }}</p>
@@ -23,9 +22,6 @@
     <p><a href="{{ repository.get_delete_url }}">Delete</a></p>
   {% endif %}
   <h2>Tags</h2>
-  {% if can_write %}
-    <p><a href="{{ repository.get_tag_create_url }}">New push</a></p>
-  {% endif %}
   <form method="get">
     <p>
       <label for="tag-name">Name</label>
@@ -43,11 +39,10 @@
   <ul>
     {% for tag in tags %}
       <li>
-        {{ repository.full_name }}:{{ tag.name }}
-        by {{ tag.author }}
-        <time datetime="{{ tag.created_at|date:'c' }}">{{ tag.created_at|date:"Y-m-d H:i" }}</time>
+        <code>docker pull {{ pull_host }}/{{ repository.harbor_name }}:{{ tag.name }}</code>
+        ({{ tag.digest|truncatechars:20 }}{% if tag.os %}, {{ tag.os }}/{{ tag.architecture }}{% endif %}, {{ tag.size|filesizeformat }}{% if tag.push_time %}, {{ tag.push_time }}{% endif %})
         {% if can_write %}
-          <a href="{{ tag.get_delete_url }}">Delete</a>
+          <a href="{% url 'tag_delete' repository.project repository.name tag.name %}">Delete</a>
         {% endif %}
       </li>
     {% empty %}
