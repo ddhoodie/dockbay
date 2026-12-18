@@ -7,10 +7,11 @@ request; Dockbay only adds its own users, organizations and stars on top.
 from dataclasses import dataclass
 
 from django.core.cache import cache
+from django.db import transaction
 from django.urls import reverse
 
 from registry import harbor
-from registry.models import Organization, User
+from registry.models import Organization, RepositoryVisibility, User
 from registry.roles import is_administrator
 
 OWNER = "owner"
@@ -113,12 +114,56 @@ def invalidate_cache():
     cache.set(CACHE_VERSION_KEY, version + 1, None)
 
 
+def is_repository_public(project, name, visibilities=None):
+    """Whether a repository is public on the Dockbay site."""
+    harbor_name = f"{project}/{name}"
+    if visibilities is not None:
+        if harbor_name in visibilities:
+            return visibilities[harbor_name]
+    else:
+        value = (
+            RepositoryVisibility.objects.filter(repository=harbor_name)
+            .values_list("public", flat=True)
+            .first()
+        )
+        if value is not None:
+            return value
+    return project == harbor.OFFICIAL_PROJECT
+
+
+def sync_project_visibility(project):
+    """Keep the Harbor project public iff at least one of its repositories is public."""
+    if project == harbor.OFFICIAL_PROJECT:
+        harbor.set_project_public(project, True)
+        return
+    visibilities = dict(
+        RepositoryVisibility.objects.filter(
+            repository__startswith=f"{project}/"
+        ).values_list("repository", "public")
+    )
+    has_public = any(
+        is_repository_public(project, item["name"], visibilities)
+        for item in harbor.list_repositories(project)
+    )
+    harbor.set_project_public(project, has_public)
+
+
+def set_repository_public(project, name, public):
+    """Persist per-repository visibility and sync the Harbor project's public flag."""
+    with transaction.atomic():
+        RepositoryVisibility.objects.update_or_create(
+            repository=f"{project}/{name}",
+            defaults={"public": bool(public)},
+        )
+        sync_project_visibility(project)
+    invalidate_cache()
+
+
 def get_repository(project, name):
     """Return the repository, or raise HarborNotFound."""
-    public = harbor.get_project(project)["public"]
     repository = harbor.get_repository(project, name)
     profile = User.objects.filter(username=project).first()
-    return _info(repository, public, profile)
+    return _info(repository, is_repository_public(project, name), profile)
 
 
 def repository_artifacts(project, name):
@@ -139,11 +184,19 @@ def namespace_repositories(project):
     if cached is not None:
         return cached
     try:
-        public = harbor.get_project(project)["public"]
+        items = harbor.list_repositories(project)
     except harbor.HarborNotFound:
         return []
+    visibilities = dict(
+        RepositoryVisibility.objects.filter(
+            repository__startswith=f"{project}/"
+        ).values_list("repository", "public")
+    )
     profile = User.objects.filter(username=project).first()
-    repositories = [_info(item, public, profile) for item in harbor.list_repositories(project)]
+    repositories = [
+        _info(item, is_repository_public(project, item["name"], visibilities), profile)
+        for item in items
+    ]
     cache.set(key, repositories, CACHE_TIMEOUT)
     return repositories
 
@@ -158,11 +211,14 @@ def _all_public_repositories():
         user.username: user
         for user in User.objects.filter(username__in=[project["name"] for project in projects])
     }
+    visibilities = dict(RepositoryVisibility.objects.values_list("repository", "public"))
     repositories = []
     for project in projects:
-        profile = profiles.get(project["name"])
-        for item in harbor.list_repositories(project["name"]):
-            repositories.append(_info(item, True, profile))
+        project_name = project["name"]
+        profile = profiles.get(project_name)
+        for item in harbor.list_repositories(project_name):
+            if is_repository_public(project_name, item["name"], visibilities):
+                repositories.append(_info(item, True, profile))
     cache.set(key, repositories, CACHE_TIMEOUT)
     return repositories
 

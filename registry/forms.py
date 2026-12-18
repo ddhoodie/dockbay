@@ -188,7 +188,7 @@ class RepositoryCreateForm(forms.Form):
     )
     public = forms.BooleanField(
         required=False,
-        label="Public (applies to every repository of this namespace)",
+        label="Public",
     )
 
     def __init__(self, *args, projects=None, **kwargs):
@@ -204,5 +204,5 @@ class RepositorySettingsForm(forms.Form):
     description = forms.CharField(max_length=1024, required=False, label="Description")
     public = forms.BooleanField(
         required=False,
-        label="Public (applies to every repository of this namespace)",
+        label="Public",
     )

@@ -2,8 +2,8 @@ from unittest.mock import patch
 
 from django.test import override_settings
 
-from registry import harbor
-from registry.models import Organization, Star, User
+from registry import catalog, harbor
+from registry.models import Organization, RepositoryVisibility, Star, User
 from registry.tests.harbor_fake import HarborTestCase
 
 
@@ -31,11 +31,15 @@ class RepositoryListTests(RepositoryTestCase):
     def test_filters_by_name_and_visibility(self):
         self.harbor.push("ana", "api")
         self.harbor.push("ana", "worker")
-        self.harbor.set_project_public("ana", True)
+        catalog.set_repository_public("ana", "api", True)
         self.client.force_login(self.ana)
         self.assertNotContains(self.client.get("/repositories/?name=api"), "ana/worker")
-        self.assertContains(self.client.get("/repositories/?visibility=public"), "ana/api")
-        self.assertNotContains(self.client.get("/repositories/?visibility=private"), "ana/api")
+        public_list = self.client.get("/repositories/?visibility=public")
+        self.assertContains(public_list, "ana/api")
+        self.assertNotContains(public_list, "ana/worker")
+        private_list = self.client.get("/repositories/?visibility=private")
+        self.assertContains(private_list, "ana/worker")
+        self.assertNotContains(private_list, "ana/api")
 
     def test_includes_organization_repositories_for_members(self):
         organization = Organization.objects.create(owner=self.ana, name="acme", description="d")
@@ -71,7 +75,7 @@ class RepositoryListTests(RepositoryTestCase):
 class RepositoryDetailTests(RepositoryTestCase):
     def test_shows_artifacts_with_metadata_and_pull_command(self):
         self.harbor.push("ana", "api", tag="v1", description="An API.")
-        self.harbor.set_project_public("ana", True)
+        catalog.set_repository_public("ana", "api", True)
         response = self.client.get("/repositories/ana/api/")
         self.assertContains(response, "An API.")
         self.assertContains(response, "docker pull registry.local:8080/ana/api:v1")
@@ -85,6 +89,20 @@ class RepositoryDetailTests(RepositoryTestCase):
         self.assertEqual(self.client.get("/repositories/ana/api/").status_code, 404)
         self.client.force_login(self.ana)
         self.assertEqual(self.client.get("/repositories/ana/api/").status_code, 200)
+
+    def test_private_sibling_is_hidden_from_others_even_when_harbor_project_is_public(self):
+        self.harbor.push("milan", "web")
+        self.harbor.push("milan", "notes")
+        catalog.set_repository_public("milan", "web", True)
+        self.assertTrue(self.harbor.projects["milan"]["public"])
+
+        self.assertEqual(self.client.get("/repositories/milan/web/").status_code, 200)
+        self.assertEqual(self.client.get("/repositories/milan/notes/").status_code, 404)
+        self.client.force_login(self.ana)
+        self.assertEqual(self.client.get("/repositories/milan/web/").status_code, 200)
+        self.assertEqual(self.client.get("/repositories/milan/notes/").status_code, 404)
+        self.client.force_login(self.milan)
+        self.assertEqual(self.client.get("/repositories/milan/notes/").status_code, 200)
 
     def test_missing_repository_is_404(self):
         self.assertEqual(self.client.get("/repositories/ana/ghost/").status_code, 404)
@@ -117,7 +135,8 @@ class RepositorySettingsTests(RepositoryTestCase):
         super().setUp()
         self.harbor.push("ana", "api")
 
-    def test_owner_updates_description_and_project_visibility_in_harbor(self):
+    def test_owner_updates_description_and_repository_visibility(self):
+        self.harbor.push("ana", "notes")
         self.client.force_login(self.ana)
         response = self.client.post(
             "/repositories/ana/api/settings/",
@@ -125,10 +144,29 @@ class RepositorySettingsTests(RepositoryTestCase):
         )
         self.assertRedirects(response, "/repositories/ana/api/")
         self.assertEqual(self.harbor.repositories[("ana", "api")]["description"], "New text")
+        self.assertTrue(catalog.is_repository_public("ana", "api"))
+        self.assertFalse(catalog.is_repository_public("ana", "notes"))
         self.assertTrue(self.harbor.projects["ana"]["public"])
 
+        # Saving a private sibling keeps Harbor public while another repository is public.
+        self.client.post(
+            "/repositories/ana/notes/settings/",
+            {"description": "Private notes"},
+        )
+        self.assertTrue(catalog.is_repository_public("ana", "api"))
+        self.assertFalse(catalog.is_repository_public("ana", "notes"))
+        self.assertTrue(self.harbor.projects["ana"]["public"])
+
+        # Making the last public repository private flips Harbor back to private.
+        self.client.post(
+            "/repositories/ana/api/settings/",
+            {"description": "Now private"},
+        )
+        self.assertFalse(catalog.is_repository_public("ana", "api"))
+        self.assertFalse(self.harbor.projects["ana"]["public"])
+
     def test_other_users_cannot_change_settings(self):
-        self.harbor.set_project_public("ana", True)
+        catalog.set_repository_public("ana", "api", True)
         self.client.force_login(self.milan)
         response = self.client.post("/repositories/ana/api/settings/", {"description": "x"})
         self.assertEqual(response.status_code, 403)
@@ -159,10 +197,19 @@ class RepositoryDeleteTests(RepositoryTestCase):
         self.assertFalse(Star.objects.filter(repository="ana/api").exists())
 
     def test_other_users_cannot_delete(self):
-        self.harbor.set_project_public("ana", True)
+        catalog.set_repository_public("ana", "api", True)
         self.client.force_login(self.milan)
         self.assertEqual(self.client.post("/repositories/ana/api/delete/").status_code, 403)
         self.assertIn(("ana", "api"), self.harbor.repositories)
+
+    def test_deleting_last_public_repository_makes_harbor_project_private(self):
+        self.harbor.push("ana", "notes")
+        catalog.set_repository_public("ana", "api", True)
+        self.assertTrue(self.harbor.projects["ana"]["public"])
+        self.client.force_login(self.ana)
+        self.client.post("/repositories/ana/api/delete/")
+        self.assertFalse(RepositoryVisibility.objects.filter(repository="ana/api").exists())
+        self.assertFalse(self.harbor.projects["ana"]["public"])
 
     def test_only_administrators_delete_official_repositories(self):
         self.harbor.push("library", "alpine")
@@ -189,7 +236,7 @@ class TagDeleteTests(RepositoryTestCase):
         self.assertEqual(self.client.post("/repositories/ana/api/tags/v9/delete/").status_code, 404)
 
     def test_other_users_cannot_delete_tags(self):
-        self.harbor.set_project_public("ana", True)
+        catalog.set_repository_public("ana", "api", True)
         self.client.force_login(self.milan)
         self.assertEqual(self.client.post("/repositories/ana/api/tags/v1/delete/").status_code, 403)
 
@@ -255,6 +302,27 @@ class RepositoryCreateTests(RepositoryTestCase):
             self.harbor.repositories[("ana", "web-app")]["artifacts"][0]["tags"],
             ["v1"],
         )
+        self.assertTrue(catalog.is_repository_public("ana", "web-app"))
+        self.assertTrue(self.harbor.projects["ana"]["public"])
+
+    def test_creating_private_repository_keeps_harbor_public_when_sibling_is_public(self):
+        self.harbor.push("ana", "web")
+        catalog.set_repository_public("ana", "web", True)
+        self.client.force_login(self.ana)
+
+        response = self.client.post(
+            "/repositories/new/",
+            {
+                "project": "ana",
+                "name": "notes",
+                "description": "Private notes",
+                "tag": "latest",
+            },
+        )
+
+        self.assertRedirects(response, "/repositories/ana/notes/")
+        self.assertTrue(catalog.is_repository_public("ana", "web"))
+        self.assertFalse(catalog.is_repository_public("ana", "notes"))
         self.assertTrue(self.harbor.projects["ana"]["public"])
 
     def test_user_creates_organization_repository_via_project_dropdown(self):

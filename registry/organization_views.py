@@ -10,7 +10,7 @@ from registry.forms import (
     OrganizationMemberForm,
     OrganizationSettingsForm,
 )
-from registry.models import Organization, Star
+from registry.models import Organization, RepositoryVisibility, Star
 
 
 @login_required
@@ -145,6 +145,7 @@ def organization_deactivate(request, name):
             with transaction.atomic():
                 organization.delete()
                 Star.objects.filter(repository__startswith=f"{name}/").delete()
+                RepositoryVisibility.objects.filter(repository__startswith=f"{name}/").delete()
                 try:
                     harbor.delete_project(name)
                 except harbor.HarborNotFound:

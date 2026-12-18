@@ -1,5 +1,6 @@
 from django.test import TestCase
 
+from registry import catalog
 from registry.forms import BadgeAssignmentForm
 from registry.models import User
 from registry.tests.harbor_fake import HarborTestCase
@@ -64,7 +65,7 @@ class UserBadgePageTests(HarborTestCase):
         )
         self.harbor.provision_user("milan", "", "x")
         self.harbor.push("milan", "api", description="A public image.")
-        self.harbor.set_project_public("milan", True)
+        catalog.set_repository_public("milan", "api", True)
         self.harbor.provision_user("hidden", "", "x")
         self.harbor.push("hidden", "secret", description="A private image.")
 
