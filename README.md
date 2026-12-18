@@ -56,11 +56,11 @@ U `docker compose` okruženju `HARBOR_URL` je `http://proxy:8080`, a `HARBOR_USE
 
 - Registracija (`/register/`) pravi korisnika u Dockbay bazi i istog korisnika u Harboru (`POST /users`), kao i njegov lični projekat sa istim imenom (`POST /projects`, privatan) u kojem je on administrator. Isto važi za administratore koje dodaje superadmin. Lozinka se šalje i Harboru, pa isti kredencijali rade za `docker login localhost:8080`. Promena lozinke se takođe prenosi u Harbor. Ako Harbor odbije nalog (npr. slaba lozinka), registracija se poništava. Korisničko ime mora biti ispravno ime Harbor projekta (mala slova, cifre, `.` `_` `-`).
 - Organizacija se u Harboru pravi kao projekat sa istim imenom (`public` kvačica određuje vidljivost); vlasnik je administrator projekta, a članovi se dodaju kao developeri. Deaktivacija organizacije briše i Harbor projekat sa svim repozitorijumima.
-- Repozitorijum nastaje sa `docker push localhost:8080/<projekat>/<slika>:<tag>`. Brisanje repozitorijuma i taga na sajtu zove odgovarajući `DELETE` na Harboru. Opis repozitorijuma i vidljivost projekta menjaju se u podešavanjima repozitorijuma (vidljivost važi za ceo projekat).
+- Repozitorijum nastaje sa `docker push localhost:8080/<projekat>/<slika>:<tag>` ili preko forme na sajtu. Brisanje repozitorijuma i taga na sajtu zove odgovarajući `DELETE` na Harboru. Opis i vidljivost (`Public`) podešavaju se za svaki repozitorijum pojedinačno; Harbor projekat ostaje javan dok god ima makar jedan javni repozitorijum (pa `docker pull` na nivou Harbora ne pravi razliku između repozitorijuma istog projekta).
 - Zvanični repozitorijumi su oni iz Harbor projekta `library`; menjaju ih samo administratori.
-- Explore i profil prikazuju samo repozitorijume iz javnih Harbor projekata.
+- Explore, tuđi pregled repozitorijuma i zvezdice na profilu gledaju vidljivost pojedinačnog repozitorijuma.
 
-U Dockbay bazi ostaju samo korisnički nalozi, organizacije i članstva, značke korisnika i zvezdice (`Star`: korisnik + `projekat/repozitorijum`).
+U Dockbay bazi ostaju samo korisnički nalozi, organizacije i članstva, značke korisnika, vidljivost repozitorijuma (`RepositoryVisibility`: `projekat/repozitorijum` + `public`) i zvezdice (`Star`: korisnik + `projekat/repozitorijum`).
 
 Običan korisnik može da označi zvezdicom javni repozitorijum koji nije njegov i koji ne pripada organizaciji čiji je član. Stranica repozitorijuma prikazuje broj zvezdica, a označeni repozitorijumi se prikazuju na korisničkom profilu.
 

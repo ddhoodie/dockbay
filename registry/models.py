@@ -98,3 +98,16 @@ class Star(models.Model):
 
     def __str__(self):
         return f"{self.user.username} -> {self.repository}"
+
+
+class RepositoryVisibility(models.Model):
+    """Per-repository visibility on the Dockbay site, keyed by `project/repository`."""
+
+    repository = models.CharField(max_length=511, unique=True)
+    public = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["repository"]
+
+    def __str__(self):
+        return f"{self.repository} ({'public' if self.public else 'private'})"

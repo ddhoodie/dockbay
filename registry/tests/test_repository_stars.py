@@ -1,3 +1,4 @@
+from registry import catalog
 from registry.models import Organization, Star, User
 from registry.tests.harbor_fake import HarborTestCase
 
@@ -12,7 +13,7 @@ class StarTests(HarborTestCase):
         )
         self.harbor.provision_user("ana", "", "x")
         self.harbor.push("ana", "api")
-        self.harbor.set_project_public("ana", True)
+        catalog.set_repository_public("ana", "api", True)
 
     def star(self, user, path="/repositories/ana/api/star/"):
         self.client.force_login(user)
@@ -41,10 +42,11 @@ class StarTests(HarborTestCase):
         organization.members.add(self.milan)
         self.harbor.create_project("acme", public=True)
         self.harbor.push("acme", "service")
+        catalog.set_repository_public("acme", "service", True)
         self.assertEqual(self.star(self.milan, "/repositories/acme/service/star/").status_code, 403)
 
     def test_private_repositories_cannot_be_starred(self):
-        self.harbor.set_project_public("ana", False)
+        catalog.set_repository_public("ana", "api", False)
         self.assertEqual(self.star(self.milan).status_code, 404)
 
     def test_administrators_cannot_star(self):
@@ -56,9 +58,12 @@ class StarTests(HarborTestCase):
         self.assertEqual(self.client.get("/repositories/ana/api/star/").status_code, 405)
 
     def test_profile_lists_starred_repositories_that_are_still_public(self):
+        self.harbor.push("ana", "other")
+        catalog.set_repository_public("ana", "other", True)
         self.star(self.milan)
         self.assertContains(self.client.get("/users/milan/"), "ana/api")
-        self.harbor.set_project_public("ana", False)
+        catalog.set_repository_public("ana", "api", False)
+        self.assertTrue(self.harbor.projects["ana"]["public"])
         self.assertNotContains(self.client.get("/users/milan/"), "ana/api")
 
     def test_profile_hides_deleted_starred_repositories(self):

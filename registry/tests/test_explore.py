@@ -1,3 +1,4 @@
+from registry import catalog
 from registry.models import User
 from registry.tests.harbor_fake import HarborTestCase
 
@@ -18,8 +19,9 @@ class ExploreTests(HarborTestCase):
         self.harbor.push("milan", "api-gateway", description="A gateway.")
         self.harbor.push("luka", "web", description="Runs an api.")
         self.harbor.push("library", "alpine", description="Tiny.")
-        for project in ("ana", "milan", "luka"):
-            self.harbor.set_project_public(project, True)
+        catalog.set_repository_public("ana", "api", True)
+        catalog.set_repository_public("milan", "api-gateway", True)
+        catalog.set_repository_public("luka", "web", True)
         self.harbor.push("ana", "secret")
         self.harbor.provision_user("hidden", "", "x")
         self.harbor.push("hidden", "private-api")
@@ -30,10 +32,12 @@ class ExploreTests(HarborTestCase):
 
     def test_lists_public_repositories_without_login(self):
         names = self.names()
+        self.assertTrue(self.harbor.projects["ana"]["public"])
         self.assertEqual(
             names,
-            ["ana/api", "ana/secret", "alpine", "luka/web", "milan/api-gateway"],
+            ["ana/api", "alpine", "luka/web", "milan/api-gateway"],
         )
+        self.assertNotIn("ana/secret", names)
         self.assertNotIn("hidden/private-api", names)
 
     def test_search_matches_name_namespace_and_description_by_relevance(self):
@@ -47,9 +51,9 @@ class ExploreTests(HarborTestCase):
             return [repo.full_name for repo in response.context["repositories"]]
 
         self.assertEqual(badge("official"), ["alpine"])
-        self.assertEqual(badge("verified"), ["ana/api", "ana/secret"])
+        self.assertEqual(badge("verified"), ["ana/api"])
         self.assertEqual(badge("sponsored"), ["milan/api-gateway"])
-        self.assertEqual(len(badge("unknown")), 5)
+        self.assertEqual(len(badge("unknown")), 4)
 
     def test_badges_are_shown(self):
         self.assertContains(self.client.get("/explore/"), "Docker Official Image")

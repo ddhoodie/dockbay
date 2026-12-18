@@ -29,6 +29,11 @@ class Star {
   repository : String  <<project/repository>>
 }
 
+class RepositoryVisibility {
+  repository : String  <<project/repository>>
+  public : Boolean
+}
+
 package "Harbor (not stored in the Dockbay database)" {
   class HarborProject {
     name : String
@@ -61,6 +66,7 @@ HarborProject "1" *-- "0..*" HarborRepository
 HarborRepository "1" *-- "0..*" HarborArtifact
 
 Star ..> HarborRepository : refers to by name
+RepositoryVisibility ..> HarborRepository : refers to by name
 
 note bottom of Organization
   The name is globally unique and never equals a username.
@@ -80,9 +86,11 @@ note bottom of User
 end note
 
 note bottom of HarborProject
-  Repositories are created by docker push.
+  Repositories are created by docker push or via the UI.
   The project "library" holds the official repositories.
-  Visibility is a property of the project.
+  Per-repository visibility is stored in Dockbay (RepositoryVisibility);
+  a Harbor project stays public as long as at least one of its
+  repositories is public.
 end note
 
 @enduml

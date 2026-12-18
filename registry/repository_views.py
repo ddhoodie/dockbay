@@ -15,9 +15,11 @@ from registry.catalog import (
     namespace_repositories,
     namespace_role,
     repository_artifacts,
+    set_repository_public,
+    sync_project_visibility,
 )
 from registry.forms import RepositoryCreateForm, RepositorySettingsForm
-from registry.models import Organization, Star
+from registry.models import Organization, RepositoryVisibility, Star
 from registry.organization_views import _member_organization
 from registry.roles import is_administrator
 
@@ -53,7 +55,7 @@ def repository_list(request):
     default_project = namespaces[0]
     create_form = RepositoryCreateForm(
         projects=namespaces,
-        initial={"project": default_project, "public": _project_is_public(default_project)},
+        initial={"project": default_project, "public": default_project == harbor.OFFICIAL_PROJECT},
     )
     return render(
         request,
@@ -78,7 +80,7 @@ def organization_repository_list(request, name):
         error = "Harbor is not reachable."
     repositories, filter_name, visibility = _filtered(repositories, request)
     create_form = RepositoryCreateForm(
-        initial={"public": _project_is_public(organization.name)},
+        initial={"public": False},
     )
     return render(
         request,
@@ -126,20 +128,14 @@ def official_repository_create(request):
     )
 
 
-def _project_is_public(project):
-    try:
-        return harbor.get_project(project)["public"]
-    except harbor.HarborError:
-        return False
-
-
 def _create_repository_view(request, project, heading, projects=None):
+    default_public = project == harbor.OFFICIAL_PROJECT
     form = RepositoryCreateForm(
         request.POST or None,
         projects=projects,
-        initial={"project": project, "public": _project_is_public(project)}
+        initial={"project": project, "public": default_public}
         if projects is not None
-        else {"public": _project_is_public(project)},
+        else {"public": default_public},
     )
     if request.method == "POST" and form.is_valid():
         target_project = form.cleaned_data.get("project") or project
@@ -175,7 +171,7 @@ def _create_repository_view(request, project, heading, projects=None):
                 tag=form.cleaned_data["tag"],
                 description=form.cleaned_data["description"],
             )
-            harbor.set_project_public(target_project, form.cleaned_data["public"])
+            set_repository_public(target_project, name, form.cleaned_data["public"])
         except harbor.HarborError as error:
             form.add_error(None, f"Harbor error: {error}")
         else:
@@ -256,7 +252,7 @@ def repository_settings(request, project, name):
     if request.method == "POST" and form.is_valid():
         try:
             harbor.set_repository_description(project, name, form.cleaned_data["description"])
-            harbor.set_project_public(project, form.cleaned_data["public"])
+            set_repository_public(project, name, form.cleaned_data["public"])
         except harbor.HarborError as error:
             form.add_error(None, f"Harbor error: {error}")
         else:
@@ -280,6 +276,11 @@ def repository_delete(request, project, name):
             error = f"Harbor error: {exc}"
         else:
             Star.objects.filter(repository=repository.harbor_name).delete()
+            RepositoryVisibility.objects.filter(repository=repository.harbor_name).delete()
+            try:
+                sync_project_visibility(project)
+            except harbor.HarborError:
+                pass
             invalidate_cache()
             return redirect("repository_list")
     return render(

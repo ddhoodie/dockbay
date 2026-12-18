@@ -188,17 +188,11 @@ def _create_user(form, **extra):
 
 
 def _public_stars(subject):
-    """Starred repositories that still exist and are public in Harbor."""
-    public = {}
+    """Starred repositories that still exist in Harbor and are public."""
     stars = []
     for star in Star.objects.filter(user=subject):
         project, _, name = star.repository.partition("/")
-        if project not in public:
-            try:
-                public[project] = harbor.get_project(project)["public"]
-            except harbor.HarborError:
-                public[project] = False
-        if not public[project]:
+        if not catalog.is_repository_public(project, name):
             continue
         try:
             harbor.get_repository(project, name)
