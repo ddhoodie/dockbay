@@ -175,17 +175,6 @@ class RepositoryCreateForm(forms.Form):
         ],
     )
     description = forms.CharField(max_length=1024, required=False, label="Description")
-    tag = forms.CharField(
-        max_length=128,
-        initial="latest",
-        label="Initial tag",
-        validators=[
-            RegexValidator(
-                r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
-                "Use letters, digits, and . _ -, starting with a letter, digit, or _.",
-            )
-        ],
-    )
     public = forms.BooleanField(
         required=False,
         label="Public",
