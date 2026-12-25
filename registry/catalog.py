@@ -167,14 +167,8 @@ def get_repository(project, name):
 
 
 def repository_artifacts(project, name):
-    """Cached list of artifacts for one repository."""
-    key = _cache_key(f"artifacts:{project}:{name}")
-    cached = cache.get(key)
-    if cached is not None:
-        return cached
-    artifacts = harbor.list_artifacts(project, name)
-    cache.set(key, artifacts, CACHE_TIMEOUT)
-    return artifacts
+    """Tags come from Harbor on every request so a docker push shows immediately."""
+    return harbor.list_artifacts(project, name)
 
 
 def namespace_repositories(project):

@@ -168,7 +168,7 @@ def _create_repository_view(request, project, heading, projects=None):
             harbor.create_repository(
                 target_project,
                 name,
-                tag=form.cleaned_data["tag"],
+                tag="latest",
                 description=form.cleaned_data["description"],
             )
             set_repository_public(target_project, name, form.cleaned_data["public"])

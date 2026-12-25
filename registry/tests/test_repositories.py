@@ -129,6 +129,24 @@ class RepositoryDetailTests(RepositoryTestCase):
         filtered = self.client.get("/repositories/ana/api/", {"name": "v"})
         self.assertEqual([t["name"] for t in filtered.context["tags"]], ["v1", "v2"])
 
+    def test_detail_shows_a_tag_pushed_after_the_page_was_opened(self):
+        self.harbor.push("ana", "api", tag="v1")
+        self.client.force_login(self.ana)
+        self.assertContains(self.client.get("/repositories/ana/api/"), "ana/api:v1")
+        # docker push talks to Harbor directly, so Dockbay does not clear its cache.
+        self.harbor.repositories[("ana", "api")]["artifacts"].append(
+            {
+                "digest": "sha256:" + "1" * 64,
+                "size": 1024,
+                "os": "linux",
+                "architecture": "amd64",
+                "push_time": "2026-12-24T20:00:00Z",
+                "tags": ["v2"],
+            }
+        )
+        response = self.client.get("/repositories/ana/api/")
+        self.assertContains(response, "ana/api:v2")
+
 
 class RepositorySettingsTests(RepositoryTestCase):
     def setUp(self):
@@ -262,6 +280,8 @@ class RepositoryCreateTests(RepositoryTestCase):
         self.assertNotContains(response, '<option value="library"')
         self.assertContains(response, "Organizations")
         self.assertNotContains(response, "docker push")
+        self.assertNotContains(response, "Initial tag")
+        self.assertNotContains(self.client.get("/repositories/new/"), "Initial tag")
 
         self.client.force_login(self.admin)
         admin_response = self.client.get("/repositories/")
@@ -274,7 +294,7 @@ class RepositoryCreateTests(RepositoryTestCase):
 
         response = self.client.post(
             "/repositories/new/",
-            {"project": "admin", "name": "api", "description": "", "tag": "latest"},
+            {"project": "admin", "name": "api", "description": ""},
         )
 
         self.assertEqual(response.status_code, 200)
@@ -290,7 +310,6 @@ class RepositoryCreateTests(RepositoryTestCase):
                 "project": "ana",
                 "name": "web-app",
                 "description": "Web service",
-                "tag": "v1",
                 "public": "on",
             },
         )
@@ -300,7 +319,7 @@ class RepositoryCreateTests(RepositoryTestCase):
         self.assertEqual(self.harbor.repositories[("ana", "web-app")]["description"], "Web service")
         self.assertEqual(
             self.harbor.repositories[("ana", "web-app")]["artifacts"][0]["tags"],
-            ["v1"],
+            ["latest"],
         )
         self.assertTrue(catalog.is_repository_public("ana", "web-app"))
         self.assertTrue(self.harbor.projects["ana"]["public"])
@@ -316,7 +335,6 @@ class RepositoryCreateTests(RepositoryTestCase):
                 "project": "ana",
                 "name": "notes",
                 "description": "Private notes",
-                "tag": "latest",
             },
         )
 
@@ -336,7 +354,6 @@ class RepositoryCreateTests(RepositoryTestCase):
                 "project": "acme",
                 "name": "api",
                 "description": "Org API",
-                "tag": "latest",
             },
         )
 
@@ -348,7 +365,7 @@ class RepositoryCreateTests(RepositoryTestCase):
 
         response = self.client.post(
             "/repositories/new/",
-            {"project": "milan", "name": "api", "description": "", "tag": "latest"},
+            {"project": "milan", "name": "api", "description": ""},
         )
 
         self.assertEqual(response.status_code, 200)
@@ -360,7 +377,7 @@ class RepositoryCreateTests(RepositoryTestCase):
 
         response = self.client.post(
             "/repositories/new/",
-            {"project": "ana", "name": "api", "description": "", "tag": "latest"},
+            {"project": "ana", "name": "api", "description": ""},
         )
 
         self.assertEqual(response.status_code, 200)
@@ -374,7 +391,7 @@ class RepositoryCreateTests(RepositoryTestCase):
 
         response = self.client.post(
             "/organizations/acme/repositories/new/",
-            {"name": "worker", "description": "Worker", "tag": "latest"},
+            {"name": "worker", "description": "Worker"},
         )
 
         self.assertRedirects(response, "/repositories/acme/worker/")
@@ -387,7 +404,7 @@ class RepositoryCreateTests(RepositoryTestCase):
         self.client.force_login(self.admin)
         response = self.client.post(
             "/official/new/",
-            {"name": "alpine", "description": "Base", "tag": "3.20", "public": "on"},
+            {"name": "alpine", "description": "Base", "public": "on"},
         )
 
         self.assertRedirects(response, "/repositories/library/alpine/")
@@ -399,7 +416,7 @@ class RepositoryCreateTests(RepositoryTestCase):
 
         response = self.client.post(
             "/repositories/new/",
-            {"project": "ana", "name": "api", "description": "", "tag": "latest"},
+            {"project": "ana", "name": "api", "description": ""},
         )
 
         self.assertEqual(response.status_code, 200)
